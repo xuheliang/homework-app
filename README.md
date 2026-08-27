@@ -7,7 +7,7 @@
 - Cloudflare Worker：同源 API 与权限检查
 - Workers Static Assets：HTML、CSS、JavaScript 手机端页面
 - D1：学生、作业、指定关系、会话、最新提交记录
-- 私有 R2：作业截图，只能通过已登录的 Worker 接口读取
+- Workers KV：私有保存作业截图，只能通过已登录的 Worker 接口读取
 
 ## 本地运行
 
@@ -33,7 +33,7 @@ npm test -- --run
 ```bash
 npx wrangler login
 npx wrangler d1 create homework-app-db
-npx wrangler r2 bucket create homework-app-submissions
+npx wrangler kv namespace create SUBMISSIONS
 ```
 
 将 D1 命令返回的真实 `database_id` 写入 `wrangler.jsonc`，再执行：
@@ -58,12 +58,14 @@ npm run deploy
 - 管理员登录需要 Cloudflare Secret 中的密码，会话 Cookie 为 `HttpOnly`、`Secure`、`SameSite=Lax`，有效期 7 天。
 - 学生是“姓名即账号”的低门槛模式：知道另一个学生姓名的人也能以其身份登录。若用于成绩、敏感资料或更大范围，应增加学生密码或学校统一身份认证。
 - 每项作业只保留每位学生最新的一张图片；允许 JPG、PNG、WebP、GIF，最大 8 MiB。
-- 删除学生或清空名单会同步删除其提交记录与 R2 图片，操作不可恢复。
+- 删除学生或清空名单会同步删除其提交记录与 KV 图片，操作不可恢复。
+- Workers 免费计划的 KV 包含 1 GB 存储、每天 1000 次写入和 100000 次读取；系统单图限制为 8 MiB，低于 KV 的 25 MiB 单值上限。
+- KV 是最终一致存储，新截图跨地区传播时可能短暂读取不到；遇到提示时稍后刷新即可。每次重新提交使用随机新键，不会读到同键旧版本。
 - 所有时间在数据库中以 UTC 毫秒保存，页面按 `Asia/Shanghai` 显示。
 
 ## 备份和维护
 
-重要活动前后建议从 Cloudflare Dashboard 导出 D1 数据，并按需要备份 R2。新增数据库结构时，在 `migrations/` 中创建新迁移并先在本地测试，再执行远程迁移。修改管理员密码可重新运行：
+重要活动前后建议从 Cloudflare Dashboard 导出 D1 数据，并按需要备份 Workers KV。新增数据库结构时，在 `migrations/` 中创建新迁移并先在本地测试，再执行远程迁移。修改管理员密码可重新运行：
 
 ```bash
 npx wrangler secret put ADMIN_PASSWORD

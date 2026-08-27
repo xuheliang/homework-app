@@ -1,5 +1,7 @@
 # 班级作业系统 Cloudflare Workers 上线设计
 
+> 存储决策更新：由于账户未启用 R2，截图存储已按 [Workers KV 存储设计](./2026-08-27-homework-kv-storage-design.md) 切换为 KV。本文件中的架构和流程已同步更新。
+
 ## 1. 目标
 
 为一个不超过 100 名学生的小班级提供手机优先的作业布置与截图提交系统。部署后所有设备共享同一份学生、作业和提交数据。
@@ -63,7 +65,7 @@
 - Cloudflare Workers Static Assets：提供响应式 HTML、CSS 和浏览器 JavaScript。
 - Cloudflare Worker API：处理登录、权限、学生、作业、提交和图片读取。
 - Cloudflare D1：保存结构化数据。
-- Cloudflare R2：私有保存作业截图。
+- Cloudflare Workers KV：私有保存作业截图。
 - Wrangler：本地开发、资源绑定、迁移和部署。
 
 前端和 API 使用同一个 `*.workers.dev` 域名，避免跨域配置。
@@ -94,7 +96,7 @@
 
 - `assignment_id`
 - `student_id`
-- `object_key`：R2 私有对象路径
+- `object_key`：KV 私有对象键
 - `version`
 - `submitted_at`
 - `is_late`
@@ -129,10 +131,10 @@
 
 1. 服务端确认当前学生属于该作业目标名单。
 2. 校验文件为图片且不超过 8 MB。
-3. 把图片写入私有 R2 对象。
+3. 把图片写入私有 KV 键。
 4. D1 更新最新对象路径、版本和提交时间。
 5. 若提交时间晚于完成时间，设置 `is_late = 1`。
-6. 新版本写入成功后删除旧 R2 对象。
+6. 新版本写入成功后删除旧 KV 键。
 
 所有时间在 D1 中保存为 UTC，并在界面按 `Asia/Shanghai` 显示。管理员修改完成时间后，系统按新完成时间重新计算现有提交的逾期状态。
 
@@ -140,7 +142,7 @@
 
 1. 管理员确认删除。
 2. 删除该学生的作业目标关系和提交记录。
-3. 删除对应 R2 截图。
+3. 删除对应 KV 截图。
 4. 该姓名立即不能继续登录；已有会话失效。
 
 ## 7. API 边界
@@ -165,7 +167,7 @@
 - 管理员密码仅保存为 Worker Secret。
 - 所有修改数据的接口校验同源 `Origin`，并只接受预期的请求格式。
 - 上传拒绝非图片、空文件和超过 8 MB 的文件。
-- 截图不开放公共 R2 URL，只能通过鉴权后的 Worker 接口读取。
+- 截图不开放公共 URL，只能通过鉴权后的 Worker 接口读取 KV 内容。
 - 重复学生姓名忽略并返回新增数量。
 - 作业必须包含内容、有效完成时间和至少一名目标学生。
 - 删除、清空等破坏性操作需要二次确认。
@@ -173,7 +175,7 @@
 
 ## 9. 部署与运行
 
-- 首次通过 Wrangler 创建 D1 数据库和 R2 存储桶。
+- 首次通过 Wrangler 创建 D1 数据库和 Workers KV 命名空间。
 - 执行 SQL migration 初始化表和索引。
 - 设置 `ADMIN_PASSWORD` Worker Secret。
 - `wrangler deploy` 同时发布静态资源和 API。
