@@ -8,6 +8,7 @@ import {
   createAdminScopeController,
   createAssignmentActionLock,
   deleteConfirmations,
+  shouldApplyAdminActionEffect,
 } from "./assignment-ui.js";
 
 const state = { user: null, students: [], assignments: [], adminLoading: false };
@@ -183,7 +184,8 @@ function isAdminScopeCurrent(authEpoch, scope) {
 }
 
 function isAdminScopeResponseCurrent(authEpoch, ticket) {
-  return isAdminScopeCurrent(authEpoch, ticket.scope) && adminScopeController.isCurrent(ticket);
+  return isAdminScopeCurrent(authEpoch, ticket.scope)
+    && shouldApplyAdminActionEffect(adminScopeController, ticket);
 }
 
 async function loadAdmin(authEpoch = authGeneration.current(), ticket = adminScopeController.beginLoad()) {
@@ -530,11 +532,13 @@ async function handleAssignmentAction(button) {
     toast(action === "delete" ? "已永久删除归档任务" : `${assignmentActionLabel(action)}成功`);
     await loadAdmin(authEpoch);
   } catch (error) {
-    if (isAdminScopeCurrent(authEpoch, ticket.scope)) toast(error.message, true);
+    if (isAdminScopeResponseCurrent(authEpoch, ticket)) toast(error.message, true);
   } finally {
     assignmentActionLock.release(assignment.id);
-    if (isAdminScopeCurrent(authEpoch, ticket.scope) && button.isConnected) setBusy(button, false);
-    button.dataset.busy = "";
+    if (isAdminScopeResponseCurrent(authEpoch, ticket) && button.isConnected) {
+      setBusy(button, false);
+      button.dataset.busy = "";
+    }
   }
 }
 
@@ -611,9 +615,9 @@ async function saveDueTime(button) {
     toast("完成时间已更新，迟交状态已重新计算");
     await loadAdmin(authEpoch);
   } catch (error) {
-    if (isAdminScopeCurrent(authEpoch, ticket.scope)) toast(error.message, true);
+    if (isAdminScopeResponseCurrent(authEpoch, ticket)) toast(error.message, true);
   } finally {
-    if (isAdminScopeCurrent(authEpoch, ticket.scope) && button.isConnected) setBusy(button, false);
+    if (isAdminScopeResponseCurrent(authEpoch, ticket) && button.isConnected) setBusy(button, false);
   }
 }
 
@@ -778,11 +782,17 @@ $("#toggle-all-students").addEventListener("click", () => {
 $("#refresh-admin").addEventListener("click", async () => {
   const authEpoch = authGeneration.current();
   const ticket = adminScopeController.beginLoad();
+  state.adminLoading = true;
+  renderAdminAssignments();
   try {
     await loadAdmin(authEpoch, ticket);
     if (isAdminScopeResponseCurrent(authEpoch, ticket)) toast("已刷新");
   } catch (error) {
-    if (isAdminScopeResponseCurrent(authEpoch, ticket)) toast(error.message, true);
+    if (isAdminScopeResponseCurrent(authEpoch, ticket)) {
+      state.adminLoading = false;
+      renderAdminAssignments();
+      toast(error.message, true);
+    }
   }
 });
 

@@ -82,6 +82,10 @@ export function createAdminScopeController(initialScope = "current") {
   };
 }
 
+export function shouldApplyAdminActionEffect(controller, ticket) {
+  return controller?.isCurrent(ticket) === true;
+}
+
 export function assignmentActionRequest(assignmentId, action) {
   const id = Number(assignmentId);
   if (!Number.isInteger(id) || id <= 0) return null;

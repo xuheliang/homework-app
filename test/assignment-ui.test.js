@@ -12,6 +12,7 @@ const {
   createAdminScopeController,
   createAssignmentActionLock,
   deleteConfirmations,
+  shouldApplyAdminActionEffect,
   stateLabel,
 } = assignmentUi;
 
@@ -91,6 +92,16 @@ describe("admin scope controller", () => {
 
     expect(controller.scope).toBe("current");
     expect(controller.isCurrent(archived)).toBe(false);
+  });
+
+  it("rejects late action success and failure after a same-scope refresh", () => {
+    expect(shouldApplyAdminActionEffect).toBeTypeOf("function");
+    const controller = createAdminScopeController();
+    const actionTicket = controller.beginLoad();
+    const refreshTicket = controller.beginLoad();
+
+    expect(shouldApplyAdminActionEffect(controller, actionTicket)).toBe(false);
+    expect(shouldApplyAdminActionEffect(controller, refreshTicket)).toBe(true);
   });
 });
 
