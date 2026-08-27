@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import appSource from "../public/app.js?raw";
+import indexSource from "../public/index.html?raw";
 
 describe("login form handling", () => {
   it("keeps the submitted form before awaiting the login request", () => {
@@ -18,9 +19,37 @@ describe("login form handling", () => {
 });
 
 describe("submission form handling", () => {
-  it("posts repeated images fields for selected screenshots", () => {
+  it("loads the student app as a browser module", () => {
+    expect(indexSource).toContain('<script type="module" src="/app.js"></script>');
+    expect(appSource).toContain('from "./image-tools.js"');
+    expect(appSource).toMatch(/import\s*\{[^}]*compressImage[^}]*formatBytes[^}]*validateImageFiles[^}]*\}/);
+  });
+
+  it("renders an accessible multi-image upload form", () => {
     expect(appSource).toContain('name="images"');
     expect(appSource).toContain("multiple");
+    expect(appSource).toContain('accept="image/jpeg,image/png,image/webp,image/gif"');
+    expect(appSource).toContain('aria-live="polite"');
+    expect(appSource).toContain("upload-preview-grid");
+  });
+
+  it("prepares files outside global JSON state and posts each image field", () => {
+    expect(appSource).toContain("const preparedImages = new WeakMap()");
+    expect(appSource).toContain("const previewUrls = new WeakMap()");
     expect(appSource).toContain('data.append("images", file);');
+    expect(appSource).toContain("validateImageFiles");
+    expect(appSource).toContain("compressImage");
+  });
+
+  it("guards stale selections and revokes preview object URLs", () => {
+    expect(appSource).toContain("selectionVersion");
+    expect(appSource).toContain("URL.revokeObjectURL");
+    expect(appSource).toContain("cleanupSubmissionForm");
+  });
+
+  it("confirms an existing submission before replacing the whole image set", () => {
+    expect(appSource).toContain("本次图片会整体替换上一次提交，确定继续吗？");
+    expect(appSource).toContain("整体重新提交");
+    expect(appSource).toContain("submission?.images");
   });
 });

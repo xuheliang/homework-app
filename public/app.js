@@ -1,4 +1,9 @@
+import { compressImage, formatBytes, validateImageFiles } from "./image-tools.js";
+
 const state = { user: null, students: [], assignments: [] };
+const preparedImages = new WeakMap();
+const previewUrls = new WeakMap();
+const selectionVersions = new WeakMap();
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -193,6 +198,7 @@ async function loadStudentAssignments() {
   const result = await api("/api/assignments");
   state.assignments = result.assignments;
   const container = $("#student-assignment-list");
+  cleanupSubmissionForms(container);
   if (state.assignments.length === 0) {
     container.innerHTML = '<div class="empty-note">老师暂时还没有给你布置作业。</div>';
     return;
@@ -207,49 +213,129 @@ async function loadStudentAssignments() {
           ${assignmentBadge(assignment)}
           ${assignment.submission ? `<span>第 ${assignment.submission.version} 次提交 · ${formatDate(assignment.submission.submittedAt)}</span>` : ""}
         </div>
-        ${assignment.submission ? `<p><a href="/api/submissions/${assignment.submission.id}/image" target="_blank" rel="noopener">查看已提交截图 ↗</a></p>` : ""}
-        <form class="upload-zone submission-form" data-id="${assignment.id}">
-          <label for="image-${assignment.id}">${assignment.submission ? "重新选择截图" : "选择作业截图（最多五张）"}</label>
+        ${renderSubmissionGallery(assignment.submission)}
+        <form class="upload-zone submission-form" data-id="${assignment.id}" data-has-submission="${Boolean(assignment.submission)}">
+          <label for="image-${assignment.id}">${assignment.submission ? "重新选择整组图片" : "选择作业图片"}</label>
           <div class="upload-row">
             <input id="image-${assignment.id}" name="images" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple required />
-            <button class="button button-primary" type="submit">${assignment.submission ? "重新提交" : "提交作业"}</button>
+            <button class="button button-primary" type="submit">${assignment.submission ? "整体重新提交" : "提交作业"}</button>
           </div>
-          <img class="upload-preview" alt="待提交截图预览" />
-          <p class="form-hint">支持 JPG、PNG、WebP、GIF，最多五张，单张不超过 8 MiB。</p>
+          <p class="upload-progress" aria-live="polite">请选择 1–5 张图片，系统会自动压缩后上传。</p>
+          <div class="upload-preview-grid" aria-live="polite" aria-label="待提交图片预览"></div>
+          <p class="form-hint">支持 JPG、PNG、WebP、GIF；每张不超过 8 MiB。图片会按选择顺序上传。</p>
         </form>
       </div>
     </article>
   `).join("");
   $$(".submission-form", container).forEach((form) => {
     const input = $("input[type=file]", form);
-    const preview = $(".upload-preview", form);
-    input.addEventListener("change", () => {
-      if (preview.dataset.url) URL.revokeObjectURL(preview.dataset.url);
-      const file = input.files?.[0];
-      if (!file) { preview.classList.remove("visible"); return; }
-      const url = URL.createObjectURL(file);
-      preview.dataset.url = url;
-      preview.src = url;
-      preview.classList.add("visible");
-    });
+    input.addEventListener("change", () => { handleImageSelection(form); });
     form.addEventListener("submit", submitHomework);
   });
+}
+
+function renderSubmissionGallery(submission) {
+  const images = [...(submission?.images ?? [])].sort((first, second) => first.position - second.position);
+  if (images.length === 0) return "";
+  return `
+    <section class="submitted-gallery" aria-label="已提交作业图片">
+      <p class="gallery-label">已提交 ${images.length} 张图片</p>
+      <div class="image-gallery">
+        ${images.map((image, index) => `
+          <a href="${escapeHtml(image.url)}" target="_blank" rel="noopener" class="gallery-image-link">
+            <img src="${escapeHtml(image.url)}" alt="已提交作业第 ${index + 1} 张图片" />
+            <span>第 ${index + 1} 张 ↗</span>
+          </a>
+        `).join("")}
+      </div>
+    </section>
+  `;
+}
+
+function cleanupSubmissionForm(form) {
+  selectionVersions.set(form, (selectionVersions.get(form) ?? 0) + 1);
+  const urls = previewUrls.get(form) ?? [];
+  urls.forEach((url) => URL.revokeObjectURL(url));
+  previewUrls.delete(form);
+  preparedImages.delete(form);
+  const previewGrid = $(".upload-preview-grid", form);
+  if (previewGrid) previewGrid.replaceChildren();
+}
+
+function cleanupSubmissionForms(root) {
+  $$(".submission-form", root).forEach(cleanupSubmissionForm);
+}
+
+function setUploadProgress(form, message) {
+  const progress = $(".upload-progress", form);
+  if (progress) progress.textContent = message;
+}
+
+function renderPreparedPreviews(form, files) {
+  const previewGrid = $(".upload-preview-grid", form);
+  const urls = files.map((file) => URL.createObjectURL(file));
+  previewUrls.set(form, urls);
+  previewGrid.innerHTML = files.map((file, index) => `
+    <figure class="upload-preview-card">
+      <img src="${urls[index]}" alt="待提交第 ${index + 1} 张图片：${escapeHtml(file.name)}" />
+      <figcaption><strong>第 ${index + 1} 张</strong><span title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span><small>${formatBytes(file.size)}</small></figcaption>
+    </figure>
+  `).join("");
+}
+
+async function handleImageSelection(form) {
+  const input = $("input[type=file]", form);
+  cleanupSubmissionForm(form);
+  const version = (selectionVersions.get(form) ?? 0) + 1;
+  selectionVersions.set(form, version);
+
+  let files;
+  try {
+    files = validateImageFiles(input.files);
+  } catch (error) {
+    input.value = "";
+    setUploadProgress(form, error.message);
+    toast(error.message, true);
+    return;
+  }
+
+  setUploadProgress(form, "正在处理图片…");
+  try {
+    const compressed = [];
+    for (const file of files) {
+      compressed.push(await compressImage(file));
+    }
+    if (selectionVersions.get(form) !== version) return;
+    preparedImages.set(form, compressed);
+    renderPreparedPreviews(form, compressed);
+    setUploadProgress(form, `已准备 ${compressed.length} 张图片`);
+  } catch (error) {
+    if (selectionVersions.get(form) !== version) return;
+    input.value = "";
+    cleanupSubmissionForm(form);
+    setUploadProgress(form, error.message || "图片处理失败，请重新选择");
+    toast(error.message || "图片处理失败，请重新选择", true);
+  }
 }
 
 async function submitHomework(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = $("button[type=submit]", form);
-  const files = [...($("input[type=file]", form).files || [])];
-  if (files.length === 0 || files.length > 5) return toast("请选择 1 至 5 张截图", true);
+  const files = preparedImages.get(form);
+  if (!files || files.length < 1 || files.length > 5) return toast("请先准备 1 至 5 张图片", true);
+  if (form.dataset.hasSubmission === "true" && !confirm("本次图片会整体替换上一次提交，确定继续吗？")) return;
   const data = new FormData();
   for (const file of files) data.append("images", file);
   setBusy(button, true);
+  setUploadProgress(form, "正在上传…");
   try {
     const result = await api(`/api/assignments/${form.dataset.id}/submission`, { method: "POST", body: data });
+    cleanupSubmissionForm(form);
     toast(result.submission.isLate ? "已补交，老师可以看到啦" : "提交成功");
     await loadStudentAssignments();
   } catch (error) {
+    setUploadProgress(form, `上传失败：${error.message}`);
     toast(error.message, true);
   } finally {
     setBusy(button, false);
