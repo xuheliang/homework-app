@@ -2,10 +2,151 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>作业提交</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#17324d" />
+    <meta name="description" content="老师布置作业、学生提交截图的轻量作业系统" />
+    <title>小小作业夹</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/app.js" defer></script>
   </head>
   <body>
-    <main>作业提交系统正在初始化</main>
+    <div class="page-grain" aria-hidden="true"></div>
+
+    <section id="login-view" class="login-stage" hidden>
+      <div class="login-copy">
+        <p class="eyebrow">CLASS NOTE · 2026</p>
+        <h1>小小<br /><em>作业夹</em></h1>
+        <p class="login-intro">老师布置一句话，学生上传一张图。<br />简单到不用学，就能开始。</p>
+      </div>
+      <form id="login-form" class="paper-card login-card">
+        <span class="paper-clip" aria-hidden="true"></span>
+        <p class="card-number">NO. 01 / 登录</p>
+        <label for="login-name">你的姓名</label>
+        <input id="login-name" name="name" autocomplete="username" maxlength="30" required placeholder="例如：zhangsan" />
+        <div id="password-group" hidden>
+          <label for="login-password">管理员密码</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" />
+        </div>
+        <button class="button button-primary button-full" type="submit">
+          <span>进入作业夹</span><span aria-hidden="true">→</span>
+        </button>
+        <p class="form-hint">学生账号由老师添加，输入名单中的姓名即可。</p>
+      </form>
+    </section>
+
+    <div id="app-view" class="app-shell" hidden>
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="返回顶部">
+          <span class="brand-mark">作</span>
+          <span><strong>小小作业夹</strong><small>HOMEWORK FOLDER</small></span>
+        </a>
+        <div class="account-chip">
+          <span class="account-dot" aria-hidden="true"></span>
+          <span id="current-user"></span>
+          <button id="logout-button" class="text-button" type="button">退出</button>
+        </div>
+      </header>
+
+      <main>
+        <section id="admin-view" hidden>
+          <div class="hero-row">
+            <div>
+              <p class="eyebrow">TEACHER DESK · 管理员</p>
+              <h2>今天要布置<br /><em>什么任务？</em></h2>
+            </div>
+            <div id="admin-summary" class="summary-ticket"></div>
+          </div>
+
+          <nav class="section-tabs" aria-label="管理栏目">
+            <button class="tab-button active" type="button" data-tab="assignments">作业管理</button>
+            <button class="tab-button" type="button" data-tab="students">学生名单</button>
+          </nav>
+
+          <div id="admin-assignments-panel" class="tab-panel">
+            <section class="paper-card compose-card">
+              <div class="section-heading">
+                <div><span class="step-stamp">01</span><h3>布置新作业</h3></div>
+                <p>一句话就够了</p>
+              </div>
+              <form id="assignment-form">
+                <label for="assignment-content">作业内容</label>
+                <textarea id="assignment-content" name="content" maxlength="500" required placeholder="例如：完成练习册第 12 页并拍照上传"></textarea>
+                <div class="form-grid">
+                  <div>
+                    <label for="assignment-due">完成时间</label>
+                    <input id="assignment-due" name="dueAt" type="datetime-local" required />
+                    <small class="field-note">到期后仍可补交，系统会标记迟交。</small>
+                  </div>
+                  <div>
+                    <div class="label-row">
+                      <label>指定学生</label>
+                      <button id="toggle-all-students" class="text-button" type="button">全选</button>
+                    </div>
+                    <div id="assignment-targets" class="check-list" aria-label="选择学生"></div>
+                  </div>
+                </div>
+                <button class="button button-primary" type="submit">发布作业 <span aria-hidden="true">↗</span></button>
+              </form>
+            </section>
+
+            <section class="list-section">
+              <div class="section-heading list-heading">
+                <div><span class="step-stamp">02</span><h3>已布置作业</h3></div>
+                <button id="refresh-admin" class="icon-button" type="button" aria-label="刷新作业">↻</button>
+              </div>
+              <div id="admin-assignment-list" class="assignment-list"></div>
+            </section>
+          </div>
+
+          <div id="admin-students-panel" class="tab-panel" hidden>
+            <div class="student-layout">
+              <section class="paper-card roster-form-card">
+                <div class="section-heading">
+                  <div><span class="step-stamp">01</span><h3>添加学生</h3></div>
+                </div>
+                <form id="student-form">
+                  <label for="student-names">姓名 / 登录账号</label>
+                  <textarea id="student-names" name="names" required placeholder="每行一个，或用逗号分隔&#10;zhangsan&#10;lisi"></textarea>
+                  <p class="form-hint">支持中文、英文、数字、下划线和短横线，最多 100 人。</p>
+                  <button class="button button-primary" type="submit">加入名单</button>
+                </form>
+              </section>
+              <section class="paper-card roster-list-card">
+                <div class="section-heading">
+                  <div><span class="step-stamp">02</span><h3>当前名单</h3></div>
+                  <button id="clear-students" class="text-button danger-text" type="button">清空全部</button>
+                </div>
+                <div id="student-list" class="student-list"></div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section id="student-view" hidden>
+          <div class="student-hero">
+            <p class="eyebrow">MY HOMEWORK · 我的任务</p>
+            <h2><span id="student-greeting"></span>，<br /><em>今天也加油。</em></h2>
+            <p>选中作业截图即可提交，提交后还可以重新上传。</p>
+          </div>
+          <div id="student-assignment-list" class="assignment-list student-assignments"></div>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="status-dialog" class="status-dialog">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">SUBMISSION CHECK</p>
+          <h3 id="dialog-title">提交情况</h3>
+        </div>
+        <button id="close-dialog" class="icon-button" type="button" aria-label="关闭">×</button>
+      </div>
+      <div id="dialog-content"></div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <div id="loading" class="loading-screen" aria-live="polite">
+      <span class="loader-mark">作</span><span>正在打开作业夹…</span>
+    </div>
   </body>
 </html>

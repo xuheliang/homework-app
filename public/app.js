@@ -1,0 +1,450 @@
+const state = { user: null, students: [], assignments: [] };
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { credentials: "same-origin", ...options });
+  const contentType = response.headers.get("content-type") || "";
+  const body = response.status === 204
+    ? null
+    : contentType.includes("application/json")
+      ? await response.json()
+      : await response.text();
+  if (!response.ok) throw new Error(body?.error || `请求失败（${response.status}）`);
+  return body;
+}
+
+function toast(message, isError = false) {
+  const element = $("#toast");
+  element.textContent = message;
+  element.classList.toggle("error", isError);
+  element.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { element.hidden = true; }, 3200);
+}
+
+function setBusy(button, busy) {
+  if (!button) return;
+  button.disabled = busy;
+  if (busy) {
+    button.dataset.label = button.innerHTML;
+    button.textContent = "处理中…";
+  } else if (button.dataset.label) {
+    button.innerHTML = button.dataset.label;
+  }
+}
+
+const dateTimeFormat = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function formatDate(value) {
+  return `${dateTimeFormat.format(new Date(value))}（北京时间）`;
+}
+
+function toDateTimeInput(value) {
+  const date = new Date(value);
+  const formatter = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+    hour12: false,
+  });
+  return formatter.format(date).replace(" ", "T");
+}
+
+function defaultDueTime() {
+  const date = new Date();
+  date.setDate(date.getDate() + 1);
+  date.setHours(20, 0, 0, 0);
+  return toDateTimeInput(date.getTime());
+}
+
+function assignmentBadge(assignment) {
+  if (assignment.submission) {
+    return assignment.submission.isLate
+      ? '<span class="badge danger">已补交</span>'
+      : '<span class="badge success">已提交</span>';
+  }
+  return Date.now() > assignment.dueAt
+    ? '<span class="badge danger">待补交</span>'
+    : '<span class="badge pending">待提交</span>';
+}
+
+function showLogin() {
+  state.user = null;
+  $("#login-view").hidden = false;
+  $("#app-view").hidden = true;
+  $("#admin-view").hidden = true;
+  $("#student-view").hidden = true;
+  $("#login-name").focus();
+}
+
+async function showApp(user) {
+  state.user = user;
+  $("#login-view").hidden = true;
+  $("#app-view").hidden = false;
+  $("#current-user").textContent = user.role === "admin" ? `${user.name} · 老师` : user.name;
+  if (user.role === "admin") {
+    $("#admin-view").hidden = false;
+    $("#student-view").hidden = true;
+    await loadAdmin();
+  } else {
+    $("#admin-view").hidden = true;
+    $("#student-view").hidden = false;
+    $("#student-greeting").textContent = user.name;
+    await loadStudentAssignments();
+  }
+}
+
+async function loadAdmin() {
+  const [students, assignments] = await Promise.all([
+    api("/api/admin/students"),
+    api("/api/assignments"),
+  ]);
+  state.students = students.students;
+  state.assignments = assignments.assignments;
+  renderAdminSummary();
+  renderStudentTargets();
+  renderStudentList();
+  renderAdminAssignments();
+}
+
+function renderAdminSummary() {
+  const missing = state.assignments.reduce((sum, assignment) => sum + (assignment.missing || 0), 0);
+  $("#admin-summary").innerHTML = `<span>待收作业</span><strong>${missing}</strong><span>${state.students.length} 名学生 · ${state.assignments.length} 项作业</span>`;
+}
+
+function renderStudentTargets() {
+  const container = $("#assignment-targets");
+  if (state.students.length === 0) {
+    container.innerHTML = '<div class="empty-note">先到“学生名单”中添加学生</div>';
+    return;
+  }
+  container.innerHTML = state.students.map((student) => `
+    <label class="check-item">
+      <input type="checkbox" name="studentIds" value="${student.id}" />
+      <span>${escapeHtml(student.displayName)}</span>
+    </label>
+  `).join("");
+}
+
+function renderStudentList() {
+  const container = $("#student-list");
+  if (state.students.length === 0) {
+    container.innerHTML = '<div class="empty-note">名单还是空的</div>';
+    return;
+  }
+  container.innerHTML = state.students.map((student, index) => `
+    <div class="student-row">
+      <div><strong>${String(index + 1).padStart(2, "0")} · ${escapeHtml(student.displayName)}</strong><small>账号：${escapeHtml(student.loginName)}</small></div>
+      <button class="text-button delete-student" type="button" data-id="${student.id}" data-name="${escapeHtml(student.displayName)}">移除</button>
+    </div>
+  `).join("");
+  $$(".delete-student", container).forEach((button) => {
+    button.addEventListener("click", () => deleteStudent(button));
+  });
+}
+
+function renderAdminAssignments() {
+  const container = $("#admin-assignment-list");
+  if (state.assignments.length === 0) {
+    container.innerHTML = '<div class="empty-note">还没有作业，从上面布置第一项吧。</div>';
+    return;
+  }
+  container.innerHTML = state.assignments.map((assignment, index) => `
+    <article class="assignment-card">
+      <div class="assignment-index">${String(index + 1).padStart(2, "0")}</div>
+      <div class="assignment-main">
+        <h4>${escapeHtml(assignment.content)}</h4>
+        <div class="meta-row">
+          <span>截止 ${formatDate(assignment.dueAt)}</span>
+          <span class="badge success">已交 ${assignment.submitted}</span>
+          <span class="badge ${assignment.missing ? "danger" : "success"}">未交 ${assignment.missing}</span>
+          <span>共 ${assignment.total} 人</span>
+        </div>
+      </div>
+      <div class="assignment-actions">
+        <button class="button button-secondary view-status" type="button" data-id="${assignment.id}">查看提交</button>
+        <input class="due-edit" type="datetime-local" value="${toDateTimeInput(assignment.dueAt)}" aria-label="修改完成时间" />
+        <button class="text-button save-due" type="button" data-id="${assignment.id}">保存完成时间</button>
+      </div>
+    </article>
+  `).join("");
+  $$(".view-status", container).forEach((button) => button.addEventListener("click", () => openStatus(button.dataset.id)));
+  $$(".save-due", container).forEach((button) => button.addEventListener("click", () => saveDueTime(button)));
+}
+
+async function loadStudentAssignments() {
+  const result = await api("/api/assignments");
+  state.assignments = result.assignments;
+  const container = $("#student-assignment-list");
+  if (state.assignments.length === 0) {
+    container.innerHTML = '<div class="empty-note">老师暂时还没有给你布置作业。</div>';
+    return;
+  }
+  container.innerHTML = state.assignments.map((assignment, index) => `
+    <article class="assignment-card student-card">
+      <div class="assignment-index">${String(index + 1).padStart(2, "0")}</div>
+      <div class="assignment-main">
+        <h4>${escapeHtml(assignment.content)}</h4>
+        <div class="meta-row">
+          <span>截止 ${formatDate(assignment.dueAt)}</span>
+          ${assignmentBadge(assignment)}
+          ${assignment.submission ? `<span>第 ${assignment.submission.version} 次提交 · ${formatDate(assignment.submission.submittedAt)}</span>` : ""}
+        </div>
+        ${assignment.submission ? `<p><a href="/api/submissions/${assignment.submission.id}/image" target="_blank" rel="noopener">查看已提交截图 ↗</a></p>` : ""}
+        <form class="upload-zone submission-form" data-id="${assignment.id}">
+          <label for="image-${assignment.id}">${assignment.submission ? "重新选择截图" : "选择作业截图"}</label>
+          <div class="upload-row">
+            <input id="image-${assignment.id}" name="image" type="file" accept="image/jpeg,image/png,image/webp,image/gif" required />
+            <button class="button button-primary" type="submit">${assignment.submission ? "重新提交" : "提交作业"}</button>
+          </div>
+          <img class="upload-preview" alt="待提交截图预览" />
+          <p class="form-hint">支持 JPG、PNG、WebP、GIF，单张不超过 8 MiB。</p>
+        </form>
+      </div>
+    </article>
+  `).join("");
+  $$(".submission-form", container).forEach((form) => {
+    const input = $("input[type=file]", form);
+    const preview = $(".upload-preview", form);
+    input.addEventListener("change", () => {
+      if (preview.dataset.url) URL.revokeObjectURL(preview.dataset.url);
+      const file = input.files?.[0];
+      if (!file) { preview.classList.remove("visible"); return; }
+      const url = URL.createObjectURL(file);
+      preview.dataset.url = url;
+      preview.src = url;
+      preview.classList.add("visible");
+    });
+    form.addEventListener("submit", submitHomework);
+  });
+}
+
+async function submitHomework(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = $("button[type=submit]", form);
+  const file = $("input[type=file]", form).files?.[0];
+  if (!file) return toast("请先选择一张截图", true);
+  const data = new FormData();
+  data.set("image", file);
+  setBusy(button, true);
+  try {
+    const result = await api(`/api/assignments/${form.dataset.id}/submission`, { method: "POST", body: data });
+    toast(result.submission.isLate ? "已补交，老师可以看到啦" : "提交成功");
+    await loadStudentAssignments();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function openStatus(id) {
+  const dialog = $("#status-dialog");
+  $("#dialog-content").innerHTML = '<div class="empty-note">正在核对提交情况…</div>';
+  dialog.showModal();
+  try {
+    const result = await api(`/api/admin/assignments/${id}/status`);
+    $("#dialog-title").textContent = result.assignment.content;
+    $("#dialog-content").innerHTML = `
+      <div class="dialog-summary">
+        <div class="dialog-stat"><span>全部</span><strong>${result.summary.total}</strong></div>
+        <div class="dialog-stat"><span>已交</span><strong>${result.summary.submitted}</strong></div>
+        <div class="dialog-stat"><span>未交</span><strong>${result.summary.missing}</strong></div>
+      </div>
+      <div class="status-students">
+        ${result.students.map((student) => `
+          <div class="status-row">
+            <div><strong>${escapeHtml(student.name)}</strong><div>${student.status === "missing" ? '<span class="badge danger">未提交</span>' : `<span class="badge ${student.submission.isLate ? "danger" : "success"}">${student.submission.isLate ? "迟交" : "按时提交"}</span> <small>${formatDate(student.submission.submittedAt)} · 第 ${student.submission.version} 次</small>`}</div></div>
+            ${student.submission ? `<a href="/api/submissions/${student.submission.id}/image" target="_blank" rel="noopener"><img src="/api/submissions/${student.submission.id}/image" alt="${escapeHtml(student.name)} 的作业截图" /></a>` : ""}
+          </div>
+        `).join("")}
+      </div>
+    `;
+  } catch (error) {
+    $("#dialog-content").innerHTML = `<div class="empty-note">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+async function saveDueTime(button) {
+  const input = $(".due-edit", button.parentElement);
+  if (!input.value) return toast("请选择完成时间", true);
+  setBusy(button, true);
+  try {
+    await api(`/api/admin/assignments/${button.dataset.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ dueAt: new Date(input.value).toISOString() }),
+    });
+    toast("完成时间已更新，迟交状态已重新计算");
+    await loadAdmin();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+}
+
+async function deleteStudent(button) {
+  if (!confirm(`确定移除“${button.dataset.name}”吗？该学生的提交记录和图片也会删除。`)) return;
+  try {
+    await api(`/api/admin/students/${button.dataset.id}`, { method: "DELETE" });
+    toast("学生已移除");
+    await loadAdmin();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+$("#login-name").addEventListener("input", (event) => {
+  const isAdmin = event.target.value.trim().toLowerCase() === "zouzou";
+  $("#password-group").hidden = !isAdmin;
+  $("#login-password").required = isAdmin;
+});
+
+$("#login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("button[type=submit]", event.currentTarget);
+  const form = new FormData(event.currentTarget);
+  setBusy(button, true);
+  try {
+    const result = await api("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: form.get("name"), password: form.get("password") }),
+    });
+    event.currentTarget.reset();
+    $("#password-group").hidden = true;
+    await showApp(result.user);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+});
+
+$("#logout-button").addEventListener("click", async () => {
+  try { await api("/api/logout", { method: "POST" }); } catch { /* session is already unusable */ }
+  showLogin();
+});
+
+$$(".tab-button").forEach((button) => {
+  button.addEventListener("click", () => {
+    $$(".tab-button").forEach((item) => item.classList.toggle("active", item === button));
+    $("#admin-assignments-panel").hidden = button.dataset.tab !== "assignments";
+    $("#admin-students-panel").hidden = button.dataset.tab !== "students";
+  });
+});
+
+$("#student-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("button[type=submit]", event.currentTarget);
+  const raw = $("#student-names").value;
+  const names = raw.split(/[\n,，]+/).map((name) => name.trim()).filter(Boolean);
+  if (names.length === 0) return toast("请至少输入一个姓名", true);
+  setBusy(button, true);
+  try {
+    const result = await api("/api/admin/students", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ names }),
+    });
+    $("#student-names").value = "";
+    toast(result.duplicates.length ? `新增 ${result.added} 人，跳过 ${result.duplicates.length} 个重复姓名` : `已添加 ${result.added} 名学生`);
+    await loadAdmin();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+});
+
+$("#clear-students").addEventListener("click", async () => {
+  if (!confirm("确定清空全部学生吗？所有提交记录和截图也会永久删除。")) return;
+  if (!confirm("请再次确认：真的要清空全部学生？")) return;
+  try {
+    await api("/api/admin/students", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "CLEAR_ALL" }),
+    });
+    toast("学生名单已清空");
+    await loadAdmin();
+  } catch (error) {
+    toast(error.message, true);
+  }
+});
+
+$("#assignment-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("button[type=submit]", event.currentTarget);
+  const studentIds = $$("input[name=studentIds]:checked", event.currentTarget).map((input) => Number(input.value));
+  if (studentIds.length === 0) return toast("请至少选择一名学生", true);
+  const dueAt = $("#assignment-due").value;
+  setBusy(button, true);
+  try {
+    await api("/api/admin/assignments", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        content: $("#assignment-content").value,
+        dueAt: new Date(dueAt).toISOString(),
+        studentIds,
+      }),
+    });
+    $("#assignment-content").value = "";
+    $$("input[name=studentIds]:checked").forEach((input) => { input.checked = false; });
+    toast("作业已发布");
+    await loadAdmin();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+});
+
+$("#toggle-all-students").addEventListener("click", () => {
+  const boxes = $$("#assignment-targets input[type=checkbox]");
+  const shouldCheck = boxes.some((box) => !box.checked);
+  boxes.forEach((box) => { box.checked = shouldCheck; });
+  $("#toggle-all-students").textContent = shouldCheck ? "取消全选" : "全选";
+});
+
+$("#refresh-admin").addEventListener("click", async () => {
+  try { await loadAdmin(); toast("已刷新"); } catch (error) { toast(error.message, true); }
+});
+
+$("#close-dialog").addEventListener("click", () => $("#status-dialog").close());
+$("#status-dialog").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) event.currentTarget.close();
+});
+
+$("#assignment-due").value = defaultDueTime();
+
+(async function boot() {
+  try {
+    const result = await api("/api/me");
+    await showApp(result.user);
+  } catch {
+    showLogin();
+  } finally {
+    $("#loading").hidden = true;
+  }
+})();
