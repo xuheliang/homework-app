@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import {
   deleteImages,
   deleteImagesBestEffort,
+  failedImageCleanupKeys,
   getImage,
   putImage,
   putImagesWithRollback,
@@ -76,6 +77,32 @@ it("preserves a KV put error after attempting every rollback deletion", async ()
   expect(deleted).toEqual(["contract/one", "contract/two"]);
 });
 
+it("exposes only failed rollback keys on the original KV put error", async () => {
+  const original = new Error("original put error");
+  const store = {
+    put: async (key: string) => {
+      if (key === "contract/three") throw original;
+    },
+    delete: async (key: string) => {
+      if (key === "contract/one") throw new Error("delete error");
+    },
+  } as unknown as KVNamespace;
+
+  let observed: unknown;
+  try {
+    await putImagesWithRollback(store, [
+      { key: "contract/one", value: new Uint8Array([1]).buffer },
+      { key: "contract/two", value: new Uint8Array([2]).buffer },
+      { key: "contract/three", value: new Uint8Array([3]).buffer },
+    ]);
+  } catch (error) {
+    observed = error;
+  }
+
+  expect(observed).toBe(original);
+  expect(failedImageCleanupKeys(observed)).toEqual(["contract/one"]);
+});
+
 it("attempts every D1 compensation deletion even when one deletion fails", async () => {
   const deleted: string[] = [];
   const store = {
@@ -106,4 +133,27 @@ it("preserves a D1 persistence error after attempting every compensation deletio
   )).rejects.toThrow("original D1 persistence error");
 
   expect(deleted).toEqual(["contract/one", "contract/two"]);
+});
+
+it("exposes only failed cleanup keys on the original D1 persistence error", async () => {
+  const original = new Error("original D1 persistence error");
+  const store = {
+    delete: async (key: string) => {
+      if (key === "contract/two") throw new Error("delete error");
+    },
+  } as unknown as KVNamespace;
+
+  let observed: unknown;
+  try {
+    await runWithImageCleanupOnError(
+      store,
+      ["contract/one", "contract/two"],
+      async () => { throw original; },
+    );
+  } catch (error) {
+    observed = error;
+  }
+
+  expect(observed).toBe(original);
+  expect(failedImageCleanupKeys(observed)).toEqual(["contract/two"]);
 });

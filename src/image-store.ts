@@ -17,9 +17,41 @@ export async function putImagesWithRollback(
       written.push(image.key);
     }
   } catch (error) {
-    await deleteImagesBestEffort(store, written);
-    throw error;
+    const { failed } = await deleteImages(store, written);
+    throw annotateImageCleanupFailures(error, failed);
   }
+}
+
+const cleanupFailureProperty = "imageCleanupFailedKeys";
+
+function annotateImageCleanupFailures(error: unknown, failed: string[]): unknown {
+  if (failed.length === 0) return error;
+  if ((typeof error === "object" && error !== null) || typeof error === "function") {
+    try {
+      const prior = failedImageCleanupKeys(error);
+      Object.defineProperty(error, cleanupFailureProperty, {
+        value: [...new Set([...prior, ...failed])],
+        configurable: true,
+        enumerable: true,
+      });
+      return error;
+    } catch {
+      // Fall through for frozen or otherwise non-extensible thrown values.
+    }
+  }
+  const wrapped = new Error(error instanceof Error ? error.message : String(error), { cause: error });
+  Object.defineProperty(wrapped, cleanupFailureProperty, {
+    value: [...failed],
+    configurable: true,
+    enumerable: true,
+  });
+  return wrapped;
+}
+
+export function failedImageCleanupKeys(error: unknown): string[] {
+  if ((typeof error !== "object" || error === null) && typeof error !== "function") return [];
+  const value = (error as Record<string, unknown>)[cleanupFailureProperty];
+  return Array.isArray(value) && value.every((key) => typeof key === "string") ? [...value] : [];
 }
 
 export async function getImage(
@@ -47,7 +79,7 @@ export async function deleteImagesBestEffort(
   store: KVNamespace,
   keys: string[],
 ): Promise<void> {
-  await Promise.allSettled(keys.map((key) => store.delete(key)));
+  await deleteImages(store, keys);
 }
 
 export async function runWithImageCleanupOnError<T>(
@@ -58,7 +90,7 @@ export async function runWithImageCleanupOnError<T>(
   try {
     return await operation();
   } catch (error) {
-    await deleteImagesBestEffort(store, keys);
-    throw error;
+    const { failed } = await deleteImages(store, keys);
+    throw annotateImageCleanupFailures(error, failed);
   }
 }

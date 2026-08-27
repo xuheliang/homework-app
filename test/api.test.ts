@@ -1,8 +1,10 @@
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  legacySubmissionImageSnapshot,
   markImageDeletesFailed,
   queuedImageKeys,
+  repairLegacySubmissionImagesFromSnapshot,
   saveSubmissionWithImages,
   targetAssignment,
 } from "../src/repository";
@@ -139,6 +141,39 @@ describe("worker", () => {
 
     expect(await env.SUBMISSIONS.get(key)).toBeNull();
     expect(await queuedImageKeys(env.DB)).toEqual([]);
+  });
+
+  it("discards queued keys that are still referenced without deleting their KV objects", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const studentCookie = await loginStudent(student.loginName);
+    const upload = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST",
+      headers: { cookie: studentCookie },
+      body: uploadImages([imageFile("first"), imageFile("second")]),
+    });
+    expect(upload.status).toBe(201);
+    const keys = (await env.DB.prepare(
+      "SELECT object_key FROM submission_images ORDER BY position",
+    ).all<{ object_key: string }>()).results.map((row) => row.object_key);
+    await env.DB.batch(keys.map((key) => env.DB.prepare(
+      "INSERT INTO image_deletion_queue (object_key, queued_at) VALUES (?, ?)",
+    ).bind(key, Date.now())));
+    const deleted: string[] = [];
+    const store = env.SUBMISSIONS as unknown as { delete: KVNamespace["delete"] };
+    const originalDelete = store.delete.bind(env.SUBMISSIONS);
+    store.delete = async (key) => { deleted.push(key); };
+
+    try {
+      await runScheduledCleanup();
+    } finally {
+      store.delete = originalDelete;
+    }
+
+    expect(deleted).toEqual([]);
+    expect(await queuedImageKeys(env.DB)).toEqual([]);
+    for (const key of keys) expect(await env.SUBMISSIONS.get(key)).not.toBeNull();
   });
 
   it("keeps a scheduled KV deletion failure queued and records another attempt", async () => {
@@ -1121,6 +1156,52 @@ describe("worker", () => {
     ).bind(oldKey).first("object_key")).toBe(oldKey);
   });
 
+  it("does not apply a stale legacy reconciliation snapshot after a newer group save", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const first = await saveSubmissionWithImages(env.DB, {
+      assignmentId: assignment.id,
+      studentId: student.id,
+      images: [{ objectKey: "old/group.png", contentType: "image/png", fileSize: 1 }],
+      submittedAt: Date.now(),
+    });
+    await env.DB.prepare(
+      `UPDATE submissions
+          SET object_key = 'legacy/stale.png', content_type = 'image/png', file_size = 2,
+              version = version + 1
+        WHERE id = ?`,
+    ).bind(first.id).run();
+    const staleSnapshot = await legacySubmissionImageSnapshot(env.DB, first.id);
+    expect(staleSnapshot?.needsRepair).toBe(true);
+
+    const newest = await saveSubmissionWithImages(env.DB, {
+      assignmentId: assignment.id,
+      studentId: student.id,
+      images: [
+        { objectKey: "new/group-0.png", contentType: "image/png", fileSize: 3 },
+        { objectKey: "new/group-1.png", contentType: "image/png", fileSize: 4 },
+      ],
+      submittedAt: Date.now(),
+    });
+    await repairLegacySubmissionImagesFromSnapshot(env.DB, staleSnapshot!);
+
+    expect(await env.DB.prepare("SELECT object_key, version FROM submissions WHERE id = ?")
+      .bind(first.id).first()).toMatchObject({
+        object_key: "new/group-0.png",
+        version: newest.version,
+      });
+    expect((await env.DB.prepare(
+      "SELECT object_key FROM submission_images WHERE submission_id = ? ORDER BY position",
+    ).bind(first.id).all<{ object_key: string }>()).results.map((row) => row.object_key)).toEqual([
+      "new/group-0.png",
+      "new/group-1.png",
+    ]);
+    expect(await env.DB.prepare(
+      "SELECT object_key FROM image_deletion_queue WHERE object_key = 'new/group-0.png'",
+    ).first("object_key")).toBeNull();
+  });
+
   it("rejects uploads to withdrawn assignments", async () => {
     const adminCookie = await loginAdmin();
     const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
@@ -1200,6 +1281,86 @@ describe("worker", () => {
         .first("count")).toBe(0);
     } finally {
       store.put = originalPut;
+    }
+  });
+
+  it("durably queues a fresh key when D1 rejection cleanup fails", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const cookie = await loginStudent(student.loginName);
+    const store = env.SUBMISSIONS as unknown as {
+      put: KVNamespace["put"];
+      delete: KVNamespace["delete"];
+    };
+    const originalPut = store.put.bind(env.SUBMISSIONS);
+    const originalDelete = store.delete.bind(env.SUBMISSIONS);
+    let writtenKey = "";
+    store.put = async (key, value, options) => {
+      writtenKey = key;
+      await originalPut(key, value, options);
+      await env.DB.prepare("UPDATE assignments SET status = 'withdrawn' WHERE id = ?")
+        .bind(assignment.id)
+        .run();
+    };
+    store.delete = async (key) => {
+      if (key === writtenKey) throw new Error("KV delete failed");
+      await originalDelete(key);
+    };
+
+    try {
+      const response = await api(`/api/assignments/${assignment.id}/submission`, {
+        method: "POST",
+        headers: { cookie },
+        body: uploadImages([imageFile([1])]),
+      });
+
+      expect(response.status).toBe(409);
+      expect(await queuedImageKeys(env.DB)).toEqual([writtenKey]);
+      expect(await env.SUBMISSIONS.get(writtenKey)).not.toBeNull();
+    } finally {
+      store.put = originalPut;
+      store.delete = originalDelete;
+    }
+  });
+
+  it("durably queues a fresh key when KV put rollback cleanup fails", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const cookie = await loginStudent(student.loginName);
+    const store = env.SUBMISSIONS as unknown as {
+      put: KVNamespace["put"];
+      delete: KVNamespace["delete"];
+    };
+    const originalPut = store.put.bind(env.SUBMISSIONS);
+    const originalDelete = store.delete.bind(env.SUBMISSIONS);
+    let writtenKey = "";
+    let puts = 0;
+    store.put = async (key, value, options) => {
+      puts += 1;
+      if (puts === 2) throw new Error("KV put failed");
+      writtenKey = key;
+      await originalPut(key, value, options);
+    };
+    store.delete = async (key) => {
+      if (key === writtenKey) throw new Error("KV delete failed");
+      await originalDelete(key);
+    };
+
+    try {
+      const response = await api(`/api/assignments/${assignment.id}/submission`, {
+        method: "POST",
+        headers: { cookie },
+        body: uploadImages([imageFile([1]), imageFile([2])]),
+      });
+
+      expect(response.status).toBe(500);
+      expect(await queuedImageKeys(env.DB)).toEqual([writtenKey]);
+      expect(await env.SUBMISSIONS.get(writtenKey)).not.toBeNull();
+    } finally {
+      store.put = originalPut;
+      store.delete = originalDelete;
     }
   });
 

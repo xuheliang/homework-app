@@ -18,6 +18,7 @@ import {
 } from "./http";
 import {
   deleteImages,
+  failedImageCleanupKeys,
   getImage,
   putImagesWithRollback,
   runWithImageCleanupOnError,
@@ -31,12 +32,14 @@ import {
   createAssignmentRecord,
   deleteArchivedAssignment,
   deleteStudent,
+  discardReferencedQueuedImageKeys,
   listAdminAssignments,
   listStudentAssignments,
   listStudents,
   markImageDeletesFailed,
   markImageDeletesSucceeded,
   queuedImageKeys,
+  queueImageDeletionKeys,
   saveSubmissionWithImages,
   SubmissionNotEligibleError,
   submissionImageById,
@@ -47,8 +50,11 @@ import {
 } from "./repository";
 
 export async function flushImageDeletionQueue(env: Env): Promise<void> {
-  const keys = await queuedImageKeys(env.DB, 50);
+  const queued = await queuedImageKeys(env.DB, 50);
+  const keys = await discardReferencedQueuedImageKeys(env.DB, queued);
   if (keys.length === 0) return;
+  // Object keys are generated with fresh UUIDs and are never reused. Once a
+  // queued key is confirmed unreferenced here, no later write can reactivate it.
   const { deleted, failed } = await deleteImages(env.SUBMISSIONS, keys);
   if (deleted.length > 0) await markImageDeletesSucceeded(env.DB, deleted);
   if (failed.length > 0) await markImageDeletesFailed(env.DB, failed);
@@ -61,6 +67,16 @@ async function flushImageDeletionQueueBestEffort(env: Env): Promise<void> {
     // The D1 queue is authoritative. A failed best-effort flush must never
     // turn a completed business mutation into an HTTP failure.
     console.error("Best-effort image deletion queue flush failed", error);
+  }
+}
+
+async function queueFailedFreshImageCleanup(env: Env, error: unknown): Promise<void> {
+  const keys = failedImageCleanupKeys(error);
+  if (keys.length === 0) return;
+  try {
+    await queueImageDeletionKeys(env.DB, keys);
+  } catch (queueError) {
+    console.error("Failed to durably queue fresh image cleanup", queueError);
   }
 }
 
@@ -380,10 +396,15 @@ async function submitImage(
     fileSize: image.size,
     value: await image.arrayBuffer(),
   })));
-  await putImagesWithRollback(env.SUBMISSIONS, newImages.map((image) => ({
-    key: image.objectKey,
-    value: image.value,
-  })));
+  try {
+    await putImagesWithRollback(env.SUBMISSIONS, newImages.map((image) => ({
+      key: image.objectKey,
+      value: image.value,
+    })));
+  } catch (error) {
+    await queueFailedFreshImageCleanup(env, error);
+    throw error;
+  }
 
   const submittedAt = Date.now();
   let submission;
@@ -399,6 +420,7 @@ async function submitImage(
       }),
     );
   } catch (error) {
+    await queueFailedFreshImageCleanup(env, error);
     if (error instanceof SubmissionNotEligibleError) {
       throw new ApiError(409, "当前作业不接受提交");
     }

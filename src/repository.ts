@@ -67,6 +67,40 @@ export async function queuedImageKeys(db: D1Database, limit = 50): Promise<strin
   return result.results.map((row) => row.object_key);
 }
 
+export async function discardReferencedQueuedImageKeys(
+  db: D1Database,
+  keys: string[],
+): Promise<string[]> {
+  if (keys.length === 0) return [];
+  const placeholders = keys.map(() => "?").join(",");
+  const referenced = `(
+    EXISTS (SELECT 1 FROM submissions s WHERE s.object_key = image_deletion_queue.object_key)
+    OR EXISTS (SELECT 1 FROM submission_images i WHERE i.object_key = image_deletion_queue.object_key)
+  )`;
+  const [_, unreferenced] = await db.batch<{ object_key: string }>([
+    db.prepare(
+      `DELETE FROM image_deletion_queue
+        WHERE object_key IN (${placeholders}) AND ${referenced}`,
+    ).bind(...keys),
+    db.prepare(
+      `SELECT q.object_key FROM image_deletion_queue q
+        WHERE q.object_key IN (${placeholders})
+          AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.object_key = q.object_key)
+          AND NOT EXISTS (SELECT 1 FROM submission_images i WHERE i.object_key = q.object_key)
+        ORDER BY q.queued_at, q.object_key`,
+    ).bind(...keys),
+  ]);
+  return unreferenced.results.map((row) => row.object_key);
+}
+
+export async function queueImageDeletionKeys(db: D1Database, keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  const queuedAt = Date.now();
+  await db.batch(keys.map((key) => db.prepare(
+    `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at) VALUES (?, ?)`,
+  ).bind(key, queuedAt)));
+}
+
 export async function markImageDeletesSucceeded(db: D1Database, keys: string[]): Promise<void> {
   if (keys.length === 0) return;
   await db.batch(keys.map((key) => db.prepare(
@@ -491,6 +525,14 @@ interface SubmissionImageJoinRow {
   legacy_content_type: string;
   legacy_file_size: number;
   legacy_submitted_at: number;
+  legacy_version: number;
+}
+
+export interface LegacySubmissionImageSnapshot {
+  submissionId: number;
+  objectKey: string;
+  version: number;
+  needsRepair: boolean;
 }
 
 function submissionView(row: SubmissionRow, images: SubmissionImageView[] = []): SubmissionView {
@@ -520,51 +562,99 @@ function submissionImageView(row: SubmissionImageRow): SubmissionImageView {
   };
 }
 
+export async function legacySubmissionImageSnapshot(
+  db: D1Database,
+  submissionId: number,
+): Promise<LegacySubmissionImageSnapshot | null> {
+  const row = await db.prepare(
+    `SELECT s.id, s.object_key, s.version,
+            (SELECT i.object_key FROM submission_images i
+              WHERE i.submission_id = s.id ORDER BY i.position LIMIT 1) AS first_image_key
+       FROM submissions s WHERE s.id = ?`,
+  ).bind(submissionId).first<{
+    id: number;
+    object_key: string;
+    version: number;
+    first_image_key: string | null;
+  }>();
+  return row ? {
+    submissionId: row.id,
+    objectKey: row.object_key,
+    version: row.version,
+    needsRepair: row.first_image_key !== row.object_key,
+  } : null;
+}
+
+async function repairLegacySubmissionImageSnapshots(
+  db: D1Database,
+  snapshots: LegacySubmissionImageSnapshot[],
+): Promise<Set<number>> {
+  if (snapshots.length === 0) return new Set();
+  const now = Date.now();
+  const statements = snapshots.flatMap((snapshot) => {
+    const matchesSnapshot = `EXISTS (
+      SELECT 1 FROM submissions s
+       WHERE s.id = ? AND s.object_key = ? AND s.version = ?
+    )`;
+    return [
+      db.prepare(
+        `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+         SELECT i.object_key, ? FROM submission_images i
+          WHERE i.submission_id = ? AND i.object_key <> ? AND ${matchesSnapshot}`,
+      ).bind(
+        now,
+        snapshot.submissionId,
+        snapshot.objectKey,
+        snapshot.submissionId,
+        snapshot.objectKey,
+        snapshot.version,
+      ),
+      db.prepare(
+        `DELETE FROM submission_images
+          WHERE submission_id = ? AND ${matchesSnapshot}`,
+      ).bind(
+        snapshot.submissionId,
+        snapshot.submissionId,
+        snapshot.objectKey,
+        snapshot.version,
+      ),
+      db.prepare(
+        `INSERT INTO submission_images
+          (submission_id, object_key, content_type, file_size, position, created_at)
+         SELECT s.id, s.object_key, s.content_type, s.file_size, 0, s.submitted_at
+           FROM submissions s
+          WHERE s.id = ? AND s.object_key = ? AND s.version = ?`,
+      ).bind(snapshot.submissionId, snapshot.objectKey, snapshot.version),
+    ];
+  });
+  const results = await db.batch(statements);
+  return new Set(snapshots.flatMap((snapshot, index) =>
+    (results[index * 3 + 2].meta.changes ?? 0) > 0 ? [snapshot.submissionId] : [],
+  ));
+}
+
+export async function repairLegacySubmissionImagesFromSnapshot(
+  db: D1Database,
+  snapshot: LegacySubmissionImageSnapshot,
+): Promise<boolean> {
+  return (await repairLegacySubmissionImageSnapshots(db, [snapshot])).has(snapshot.submissionId);
+}
+
 export async function reconcileLegacySubmissionImages(
   db: D1Database,
   submissionId: number,
 ): Promise<void> {
-  const legacy = await db.prepare(
-    `SELECT id, object_key, content_type, file_size, submitted_at
-       FROM submissions WHERE id = ?`,
-  ).bind(submissionId).first<{
-    id: number;
-    object_key: string;
-    content_type: string;
-    file_size: number;
-    submitted_at: number;
-  }>();
-  if (!legacy) return;
-  const images = await db.prepare(
-    `SELECT object_key FROM submission_images WHERE submission_id = ? ORDER BY position`,
-  ).bind(submissionId).all<{ object_key: string }>();
-  if (images.results[0]?.object_key === legacy.object_key) return;
-
-  const now = Date.now();
-  await db.batch([
-    db.prepare(
-      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
-       SELECT object_key, ? FROM submission_images
-       WHERE submission_id = ? AND object_key <> ?`,
-    ).bind(now, submissionId, legacy.object_key),
-    db.prepare("DELETE FROM submission_images WHERE submission_id = ?").bind(submissionId),
-    db.prepare(
-      `INSERT INTO submission_images
-        (submission_id, object_key, content_type, file_size, position, created_at)
-       VALUES (?, ?, ?, ?, 0, ?)`,
-    ).bind(
-      legacy.id,
-      legacy.object_key,
-      legacy.content_type,
-      legacy.file_size,
-      legacy.submitted_at,
-    ),
-  ]);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const snapshot = await legacySubmissionImageSnapshot(db, submissionId);
+    if (!snapshot || !snapshot.needsRepair) return;
+    if (await repairLegacySubmissionImagesFromSnapshot(db, snapshot)) return;
+  }
 }
 
 async function loadSubmissionImages(
   db: D1Database,
   submissionIds: number[],
+  remainingRepairAttempts = 2,
 ): Promise<Map<number, SubmissionImageView[]>> {
   const images = new Map<number, SubmissionImageView[]>();
   if (submissionIds.length === 0) return images;
@@ -572,7 +662,8 @@ async function loadSubmissionImages(
   const result = await db.prepare(
     `SELECT i.id, s.id AS submission_id, i.object_key, i.content_type, i.file_size, i.position, i.created_at,
             s.object_key AS legacy_object_key, s.content_type AS legacy_content_type,
-            s.file_size AS legacy_file_size, s.submitted_at AS legacy_submitted_at
+            s.file_size AS legacy_file_size, s.submitted_at AS legacy_submitted_at,
+            s.version AS legacy_version
        FROM submissions s
        LEFT JOIN submission_images i ON i.submission_id = s.id
       WHERE s.id IN (${placeholders})
@@ -592,27 +683,14 @@ async function loadSubmissionImages(
     rows[0].object_key !== rows[0].legacy_object_key,
   );
   if (outdated.length > 0) {
-    const now = Date.now();
-    await db.batch(outdated.flatMap(([submissionId, rows]) => [
-      db.prepare(
-        `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
-         SELECT object_key, ? FROM submission_images
-         WHERE submission_id = ? AND object_key <> ?`,
-      ).bind(now, submissionId, rows[0].legacy_object_key),
-      db.prepare("DELETE FROM submission_images WHERE submission_id = ?").bind(submissionId),
-      db.prepare(
-        `INSERT INTO submission_images
-          (submission_id, object_key, content_type, file_size, position, created_at)
-         VALUES (?, ?, ?, ?, 0, ?)`,
-      ).bind(
-        submissionId,
-        rows[0].legacy_object_key,
-        rows[0].legacy_content_type,
-        rows[0].legacy_file_size,
-        rows[0].legacy_submitted_at,
-      ),
-    ]));
-    return loadSubmissionImages(db, submissionIds);
+    if (remainingRepairAttempts === 0) return images;
+    await repairLegacySubmissionImageSnapshots(db, outdated.map(([submissionId, rows]) => ({
+      submissionId,
+      objectKey: rows[0].legacy_object_key,
+      version: rows[0].legacy_version,
+      needsRepair: true,
+    })));
+    return loadSubmissionImages(db, submissionIds, remainingRepairAttempts - 1);
   }
   return images;
 }
