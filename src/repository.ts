@@ -249,3 +249,126 @@ export async function updateAssignmentRecord(
   ]);
   return { ...assignmentView(current), content, dueAt, updatedAt };
 }
+
+export interface SubmissionView {
+  id: number;
+  assignmentId: number;
+  studentId: number;
+  objectKey: string;
+  contentType: string;
+  fileSize: number;
+  version: number;
+  submittedAt: number;
+  isLate: boolean;
+}
+
+interface SubmissionRow {
+  id: number;
+  assignment_id: number;
+  student_id: number;
+  object_key: string;
+  content_type: string;
+  file_size: number;
+  version: number;
+  submitted_at: number;
+  is_late: number;
+}
+
+function submissionView(row: SubmissionRow): SubmissionView {
+  return {
+    id: row.id,
+    assignmentId: row.assignment_id,
+    studentId: row.student_id,
+    objectKey: row.object_key,
+    contentType: row.content_type,
+    fileSize: row.file_size,
+    version: row.version,
+    submittedAt: row.submitted_at,
+    isLate: row.is_late === 1,
+  };
+}
+
+export async function targetDeadline(
+  db: D1Database,
+  assignmentId: number,
+  studentId: number,
+): Promise<number | null> {
+  const row = await db.prepare(
+    `SELECT a.due_at
+       FROM assignments a
+       JOIN assignment_targets t ON t.assignment_id = a.id
+      WHERE a.id = ? AND t.student_id = ?`,
+  )
+    .bind(assignmentId, studentId)
+    .first<{ due_at: number }>();
+  return row?.due_at ?? null;
+}
+
+export async function existingSubmission(
+  db: D1Database,
+  assignmentId: number,
+  studentId: number,
+): Promise<SubmissionView | null> {
+  const row = await db.prepare(
+    `SELECT id, assignment_id, student_id, object_key, content_type,
+            file_size, version, submitted_at, is_late
+       FROM submissions WHERE assignment_id = ? AND student_id = ?`,
+  )
+    .bind(assignmentId, studentId)
+    .first<SubmissionRow>();
+  return row ? submissionView(row) : null;
+}
+
+export async function saveSubmission(
+  db: D1Database,
+  values: {
+    assignmentId: number;
+    studentId: number;
+    objectKey: string;
+    contentType: string;
+    fileSize: number;
+    submittedAt: number;
+    isLate: boolean;
+  },
+): Promise<SubmissionView> {
+  const row = await db.prepare(
+    `INSERT INTO submissions
+      (assignment_id, student_id, object_key, content_type, file_size, version, submitted_at, is_late)
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+     ON CONFLICT(assignment_id, student_id) DO UPDATE SET
+       object_key = excluded.object_key,
+       content_type = excluded.content_type,
+       file_size = excluded.file_size,
+       version = submissions.version + 1,
+       submitted_at = excluded.submitted_at,
+       is_late = excluded.is_late
+     RETURNING id, assignment_id, student_id, object_key, content_type,
+               file_size, version, submitted_at, is_late`,
+  )
+    .bind(
+      values.assignmentId,
+      values.studentId,
+      values.objectKey,
+      values.contentType,
+      values.fileSize,
+      values.submittedAt,
+      values.isLate ? 1 : 0,
+    )
+    .first<SubmissionRow>();
+  if (!row) throw new Error("SUBMISSION_SAVE_FAILED");
+  return submissionView(row);
+}
+
+export async function submissionById(
+  db: D1Database,
+  submissionId: number,
+): Promise<SubmissionView | null> {
+  const row = await db.prepare(
+    `SELECT id, assignment_id, student_id, object_key, content_type,
+            file_size, version, submitted_at, is_late
+       FROM submissions WHERE id = ?`,
+  )
+    .bind(submissionId)
+    .first<SubmissionRow>();
+  return row ? submissionView(row) : null;
+}

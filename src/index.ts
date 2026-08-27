@@ -21,10 +21,14 @@ import {
   clearStudents,
   createAssignmentRecord,
   deleteStudent,
+  existingSubmission,
   listAdminAssignments,
   listStudentAssignments,
   listStudents,
+  saveSubmission,
+  submissionById,
   submissionKeysForStudent,
+  targetDeadline,
   updateAssignmentRecord,
 } from "./repository";
 
@@ -224,6 +228,104 @@ async function editAssignment(
   return json({ assignment });
 }
 
+const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+function imageExtension(contentType: string): string {
+  return {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/gif": "gif",
+  }[contentType] ?? "img";
+}
+
+async function submitImage(
+  request: Request,
+  env: Env,
+  assignmentIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  const session = requireRole(await getSession(request, env), "student");
+  const assignmentId = Number(assignmentIdText);
+  const dueAt = await targetDeadline(env.DB, assignmentId, session.studentId!);
+  if (dueAt === null) throw new ApiError(403, "这项作业没有布置给你");
+
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new ApiError(400, "图片上传内容无效");
+  }
+  const image = form.get("image");
+  if (!(image instanceof File)) throw new ApiError(400, "请选择一张作业截图");
+  if (!IMAGE_TYPES.has(image.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP 或 GIF 图片");
+  if (image.size === 0) throw new ApiError(400, "图片不能为空");
+  if (image.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
+
+  const previous = await existingSubmission(env.DB, assignmentId, session.studentId!);
+  const objectKey = `submissions/${assignmentId}/${session.studentId}/${crypto.randomUUID()}.${imageExtension(image.type)}`;
+  await env.SUBMISSIONS.put(objectKey, await image.arrayBuffer(), {
+    httpMetadata: { contentType: image.type },
+  });
+
+  const submittedAt = Date.now();
+  let submission;
+  try {
+    submission = await saveSubmission(env.DB, {
+      assignmentId,
+      studentId: session.studentId!,
+      objectKey,
+      contentType: image.type,
+      fileSize: image.size,
+      submittedAt,
+      isLate: submittedAt > dueAt,
+    });
+  } catch (error) {
+    await env.SUBMISSIONS.delete(objectKey);
+    throw error;
+  }
+  if (previous && previous.objectKey !== objectKey) {
+    await env.SUBMISSIONS.delete(previous.objectKey);
+  }
+  return json(
+    {
+      submission: {
+        id: submission.id,
+        version: submission.version,
+        submittedAt: submission.submittedAt,
+        isLate: submission.isLate,
+        imageUrl: `/api/submissions/${submission.id}/image`,
+      },
+    },
+    previous ? 200 : 201,
+  );
+}
+
+async function readSubmissionImage(
+  request: Request,
+  env: Env,
+  submissionIdText: string,
+): Promise<Response> {
+  const session = requireSession(await getSession(request, env));
+  const submission = await submissionById(env.DB, Number(submissionIdText));
+  if (!submission) throw new ApiError(404, "作业图片不存在");
+  if (session.role !== "admin" && session.studentId !== submission.studentId) {
+    throw new ApiError(403, "没有访问权限");
+  }
+  const object = await env.SUBMISSIONS.get(submission.objectKey);
+  if (!object) throw new ApiError(404, "作业图片不存在");
+  return new Response(object.body, {
+    headers: {
+      "content-type": submission.contentType,
+      "content-length": String(submission.fileSize),
+      "cache-control": "private, no-store",
+      "content-disposition": "inline",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
@@ -275,6 +377,16 @@ export default {
       const assignmentEditMatch = url.pathname.match(/^\/api\/admin\/assignments\/(\d+)$/);
       if (request.method === "PATCH" && assignmentEditMatch) {
         return await editAssignment(request, env, assignmentEditMatch[1]);
+      }
+      const submissionUploadMatch = url.pathname.match(
+        /^\/api\/assignments\/(\d+)\/submission$/,
+      );
+      if (request.method === "POST" && submissionUploadMatch) {
+        return await submitImage(request, env, submissionUploadMatch[1]);
+      }
+      const submissionImageMatch = url.pathname.match(/^\/api\/submissions\/(\d+)\/image$/);
+      if (request.method === "GET" && submissionImageMatch) {
+        return await readSubmissionImage(request, env, submissionImageMatch[1]);
       }
       if (url.pathname.startsWith("/api/")) {
         throw new ApiError(404, "接口不存在");

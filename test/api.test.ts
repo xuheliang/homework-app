@@ -76,6 +76,10 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM assignments"),
     env.DB.prepare("DELETE FROM students"),
   ]);
+  const objects = await env.SUBMISSIONS.list();
+  if (objects.objects.length > 0) {
+    await env.SUBMISSIONS.delete(objects.objects.map((object) => object.key));
+  }
 });
 
 describe("worker", () => {
@@ -390,5 +394,137 @@ describe("worker", () => {
         .bind(assignment.id)
         .first("is_late"),
     ).toBe(1);
+  });
+
+  it("accepts a targeted student's image and marks a late submission", async () => {
+    const adminCookie = await loginAdmin();
+    const students = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(
+      adminCookie,
+      [students[0].id],
+      new Date(Date.now() - 1_000).toISOString(),
+    );
+    const cookie = await loginStudent("zhangsan");
+    const form = new FormData();
+    form.set("image", new File([new Uint8Array([137, 80, 78, 71])], "work.png", {
+      type: "image/png",
+    }));
+
+    const response = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST",
+      headers: { cookie },
+      body: form,
+    });
+    const body = await response.json<{
+      submission: { id: number; version: number; isLate: boolean; imageUrl: string };
+    }>();
+
+    expect(response.status).toBe(201);
+    expect(body.submission).toMatchObject({ version: 1, isLate: true });
+    expect(body.submission.imageUrl).toBe(`/api/submissions/${body.submission.id}/image`);
+    expect((await env.SUBMISSIONS.list()).objects).toHaveLength(1);
+  });
+
+  it("rejects non-images, oversized images, and non-target students", async () => {
+    const adminCookie = await loginAdmin();
+    const students = await addTestStudents(adminCookie);
+    const assignment = await createAssignment(adminCookie, [students[0].id]);
+    const target = students[0].loginName;
+    const other = students[1].loginName;
+    const targetCookie = await loginStudent(target);
+    const otherCookie = await loginStudent(other);
+
+    const textForm = new FormData();
+    textForm.set("image", new File(["hello"], "work.txt", { type: "text/plain" }));
+    const wrongType = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST",
+      headers: { cookie: targetCookie },
+      body: textForm,
+    });
+    expect(wrongType.status).toBe(415);
+
+    const largeForm = new FormData();
+    largeForm.set(
+      "image",
+      new File([new Uint8Array(8 * 1024 * 1024 + 1)], "large.png", { type: "image/png" }),
+    );
+    const tooLarge = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST",
+      headers: { cookie: targetCookie },
+      body: largeForm,
+    });
+    expect(tooLarge.status).toBe(413);
+
+    const imageForm = new FormData();
+    imageForm.set("image", new File(["image"], "work.png", { type: "image/png" }));
+    const notTargeted = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST",
+      headers: { cookie: otherCookie },
+      body: imageForm,
+    });
+    expect(notTargeted.status).toBe(403);
+  });
+
+  it("replaces the prior image and increments the submission version", async () => {
+    const adminCookie = await loginAdmin();
+    const students = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [students[0].id]);
+    const cookie = await loginStudent("zhangsan");
+
+    async function upload(bytes: number[]) {
+      const form = new FormData();
+      form.set("image", new File([new Uint8Array(bytes)], "work.png", { type: "image/png" }));
+      return api(`/api/assignments/${assignment.id}/submission`, {
+        method: "POST",
+        headers: { cookie },
+        body: form,
+      });
+    }
+
+    const first = await upload([1, 2, 3]);
+    const firstBody = await first.json<{ submission: { id: number; version: number } }>();
+    const firstKey = (await env.SUBMISSIONS.list()).objects[0].key;
+    const second = await upload([4, 5, 6]);
+    const secondBody = await second.json<{ submission: { id: number; version: number } }>();
+
+    expect(second.status).toBe(200);
+    expect(secondBody.submission.id).toBe(firstBody.submission.id);
+    expect(secondBody.submission.version).toBe(2);
+    expect(await env.SUBMISSIONS.get(firstKey)).toBeNull();
+    expect((await env.SUBMISSIONS.list()).objects).toHaveLength(1);
+  });
+
+  it("serves submission images only to the owner or administrator", async () => {
+    const adminCookie = await loginAdmin();
+    const students = await addTestStudents(adminCookie);
+    const owner = students[0];
+    const other = students[1];
+    const assignment = await createAssignment(adminCookie, [owner.id]);
+    const ownerCookie = await loginStudent(owner.loginName);
+    const otherCookie = await loginStudent(other.loginName);
+    const form = new FormData();
+    form.set("image", new File(["private-image"], "work.webp", { type: "image/webp" }));
+    const upload = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST",
+      headers: { cookie: ownerCookie },
+      body: form,
+    });
+    const submission = (await upload.json<{ submission: { id: number } }>()).submission;
+
+    const ownerRead = await api(`/api/submissions/${submission.id}/image`, {
+      headers: { cookie: ownerCookie },
+    });
+    const adminRead = await api(`/api/submissions/${submission.id}/image`, {
+      headers: { cookie: adminCookie },
+    });
+    const denied = await api(`/api/submissions/${submission.id}/image`, {
+      headers: { cookie: otherCookie },
+    });
+
+    expect(new TextDecoder().decode(await ownerRead.arrayBuffer())).toBe("private-image");
+    expect(ownerRead.headers.get("content-type")).toBe("image/webp");
+    expect(ownerRead.headers.get("cache-control")).toBe("private, no-store");
+    expect(adminRead.status).toBe(200);
+    expect(denied.status).toBe(403);
   });
 });
