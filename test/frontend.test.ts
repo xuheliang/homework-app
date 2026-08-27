@@ -16,6 +16,17 @@ describe("login form handling", () => {
     expect(handler).toContain("loginForm.reset();");
     expect(handler).not.toContain("event.currentTarget.reset();");
   });
+
+  it("waits for logout settlement before reopening login", () => {
+    const handler = appSource.match(
+      /\$\("#logout-button"\)\.addEventListener\("click", async \(\) => \{[\s\S]*?\n\}\);/,
+    )?.[0];
+
+    expect(handler).toBeDefined();
+    expect(handler).toContain("showLogoutPending();");
+    expect(handler).toContain("logoutLock.acquire()");
+    expect(handler!.indexOf("await api")).toBeLessThan(handler!.lastIndexOf("showLogin();"));
+  });
 });
 
 describe("submission form handling", () => {

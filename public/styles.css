@@ -120,6 +120,17 @@ em { color: var(--red); font-style: normal; }
 }
 
 .login-card { padding: 48px 38px 34px; transform: rotate(1.2deg); }
+.logout-pending {
+  margin: 0;
+  padding: 26px 28px;
+  border: 1px dashed var(--ink);
+  background: var(--yellow);
+  box-shadow: var(--shadow);
+  font-family: "STKaiti", "KaiTi", serif;
+  font-size: 1.2rem;
+  font-weight: 700;
+  text-align: center;
+}
 .paper-clip {
   position: absolute;
   top: -22px;

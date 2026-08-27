@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createGenerationGate, createSubmissionLock } from "../public/ui-state.js";
+import { createAsyncLock, createGenerationGate, createSubmissionLock } from "../public/ui-state.js";
 
 describe("generation gate", () => {
   it("rejects a stale response after a newer auth transition", () => {
@@ -21,5 +21,16 @@ describe("submission lock", () => {
     expect(lock.acquire(form)).toBe(false);
     lock.release(form);
     expect(lock.acquire(form)).toBe(true);
+  });
+});
+
+describe("async lock", () => {
+  it("ignores a duplicate logout until the original request settles", () => {
+    const lock = createAsyncLock();
+
+    expect(lock.acquire()).toBe(true);
+    expect(lock.acquire()).toBe(false);
+    lock.release();
+    expect(lock.acquire()).toBe(true);
   });
 });

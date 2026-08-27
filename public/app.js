@@ -1,5 +1,5 @@
 import { compressImage, formatBytes, validateImageFiles } from "./image-tools.js";
-import { createGenerationGate, createSubmissionLock } from "./ui-state.js";
+import { createAsyncLock, createGenerationGate, createSubmissionLock } from "./ui-state.js";
 
 const state = { user: null, students: [], assignments: [] };
 const preparedImages = new WeakMap();
@@ -8,6 +8,7 @@ const selectionVersions = new WeakMap();
 const authGeneration = createGenerationGate();
 const studentLoadGeneration = createGenerationGate();
 const submissionLock = createSubmissionLock();
+const logoutLock = createAsyncLock();
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -108,7 +109,20 @@ function showLogin() {
   $("#app-view").hidden = true;
   $("#admin-view").hidden = true;
   $("#student-view").hidden = true;
+  $("#login-form").hidden = false;
+  $("#logout-pending").hidden = true;
   $("#login-name").focus();
+}
+
+function showLogoutPending() {
+  startAuthTransition();
+  state.user = null;
+  $("#login-view").hidden = false;
+  $("#app-view").hidden = true;
+  $("#admin-view").hidden = true;
+  $("#student-view").hidden = true;
+  $("#login-form").hidden = true;
+  $("#logout-pending").hidden = false;
 }
 
 async function showApp(user) {
@@ -469,6 +483,7 @@ $("#login-name").addEventListener("input", (event) => {
 
 $("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (logoutLock.isLocked()) return;
   const loginForm = event.currentTarget;
   const button = $("button[type=submit]", loginForm);
   const form = new FormData(loginForm);
@@ -492,8 +507,16 @@ $("#login-form").addEventListener("submit", async (event) => {
 });
 
 $("#logout-button").addEventListener("click", async () => {
-  showLogin();
-  try { await api("/api/logout", { method: "POST" }); } catch { /* session is already unusable */ }
+  if (!logoutLock.acquire()) return;
+  showLogoutPending();
+  try {
+    await api("/api/logout", { method: "POST" });
+  } catch {
+    toast("退出请求未完成，请重新登录", true);
+  } finally {
+    logoutLock.release();
+    showLogin();
+  }
 });
 
 $$(".tab-button").forEach((button) => {
