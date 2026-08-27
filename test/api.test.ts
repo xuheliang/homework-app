@@ -618,7 +618,7 @@ describe("worker", () => {
         version: number;
         isLate: boolean;
         imageUrl: string;
-        images: Array<{ id: number; position: number; imageUrl: string }>;
+        images: Array<{ id: number; position: number; url: string }>;
       };
     }>();
 
@@ -626,7 +626,7 @@ describe("worker", () => {
     expect(body.submission).toMatchObject({ version: 1, isLate: true });
     expect(body.submission.imageUrl).toBe(`/api/submissions/${body.submission.id}/image`);
     expect(body.submission.images).toEqual([
-      { id: expect.any(Number), position: 0, imageUrl: expect.stringMatching(/^\/api\/submission-images\/\d+$/) },
+      { id: expect.any(Number), position: 0, url: expect.stringMatching(/^\/api\/submission-images\/\d+$/) },
     ]);
     expect((await env.SUBMISSIONS.list()).keys).toHaveLength(1);
   });
@@ -692,7 +692,7 @@ describe("worker", () => {
       body: uploadImages([[1], [2], [3], [4], [5]].map((bytes) => imageFile(bytes))),
     });
     const body = await response.json<{
-      submission: { images: Array<{ id: number; position: number; imageUrl: string }> };
+      submission: { images: Array<{ id: number; position: number; url: string }> };
     }>();
 
     expect(response.status).toBe(201);
@@ -792,9 +792,9 @@ describe("worker", () => {
       body: uploadImages([imageFile("first"), imageFile("second", "image/webp")]),
     });
     const submission = (await upload.json<{
-      submission: { images: Array<{ id: number; imageUrl: string }> };
+      submission: { images: Array<{ id: number; url: string }> };
     }>()).submission;
-    const secondUrl = submission.images[1].imageUrl;
+    const secondUrl = submission.images[1].url;
 
     const ownerRead = await api(secondUrl, { headers: { cookie: ownerCookie } });
     const adminRead = await api(secondUrl, { headers: { cookie: adminCookie } });
@@ -822,10 +822,10 @@ describe("worker", () => {
       headers: { cookie: adminCookie },
     });
     const studentBody = await studentAssignments.json<{
-      assignments: Array<{ submission: { images: Array<{ position: number; imageUrl: string }> } }>;
+      assignments: Array<{ submission: { images: Array<{ position: number; url: string }> } }>;
     }>();
     const teacherBody = await teacherStatus.json<{
-      students: Array<{ submission: { images: Array<{ position: number; imageUrl: string }> } }>;
+      students: Array<{ submission: { images: Array<{ position: number; url: string }> } }>;
     }>();
 
     expect(studentBody.assignments[0].submission.images.map((image) => image.position)).toEqual([0, 1]);

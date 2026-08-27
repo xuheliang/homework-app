@@ -16,7 +16,12 @@ import {
   readJsonObject,
   requireSameOrigin,
 } from "./http";
-import { deleteImages, getImage, putImagesWithRollback } from "./image-store";
+import {
+  deleteImages,
+  getImage,
+  putImagesWithRollback,
+  runWithImageCleanupOnError,
+} from "./image-store";
 import {
   assignmentStatus,
   type AssignmentView,
@@ -41,7 +46,7 @@ function publicImages(images: Array<{ id: number; position: number }>) {
   return images.map((image) => ({
     id: image.id,
     position: image.position,
-    imageUrl: `/api/submission-images/${image.id}`,
+    url: `/api/submission-images/${image.id}`,
   }));
 }
 
@@ -342,19 +347,17 @@ async function submitImage(
   })));
 
   const submittedAt = Date.now();
-  let submission;
-  try {
-    submission = await saveSubmissionWithImages(env.DB, {
+  const submission = await runWithImageCleanupOnError(
+    env.SUBMISSIONS,
+    newImages.map((image) => image.objectKey),
+    () => saveSubmissionWithImages(env.DB, {
       assignmentId,
       studentId: session.studentId!,
       images: newImages,
       submittedAt,
       isLate: submittedAt > assignment.dueAt,
-    });
-  } catch (error) {
-    await deleteImages(env.SUBMISSIONS, newImages.map((image) => image.objectKey));
-    throw error;
-  }
+    }),
+  );
   try {
     await deleteImages(env.SUBMISSIONS, submission.obsoleteObjectKeys);
   } catch {

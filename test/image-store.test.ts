@@ -1,6 +1,13 @@
 import { env } from "cloudflare:workers";
 import { expect, it } from "vitest";
-import { deleteImages, getImage, putImage, putImagesWithRollback } from "../src/image-store";
+import {
+  deleteImages,
+  deleteImagesBestEffort,
+  getImage,
+  putImage,
+  putImagesWithRollback,
+  runWithImageCleanupOnError,
+} from "../src/image-store";
 
 it("stores, reads, and deletes private image bytes through KV", async () => {
   await putImage(env.SUBMISSIONS, "contract/one", new Uint8Array([1, 2, 3]).buffer);
@@ -30,4 +37,57 @@ it("rolls back already-written images when a later KV put fails", async () => {
   ])).rejects.toThrow("KV write failed");
 
   expect(objects.size).toBe(0);
+});
+
+it("preserves a KV put error after attempting every rollback deletion", async () => {
+  const deleted: string[] = [];
+  const store = {
+    put: async (key: string) => {
+      if (key === "contract/three") throw new Error("original put error");
+    },
+    delete: async (key: string) => {
+      deleted.push(key);
+      if (key === "contract/one") throw new Error("delete error");
+    },
+  } as unknown as KVNamespace;
+
+  await expect(putImagesWithRollback(store, [
+    { key: "contract/one", value: new Uint8Array([1]).buffer },
+    { key: "contract/two", value: new Uint8Array([2]).buffer },
+    { key: "contract/three", value: new Uint8Array([3]).buffer },
+  ])).rejects.toThrow("original put error");
+
+  expect(deleted).toEqual(["contract/one", "contract/two"]);
+});
+
+it("attempts every D1 compensation deletion even when one deletion fails", async () => {
+  const deleted: string[] = [];
+  const store = {
+    delete: async (key: string) => {
+      deleted.push(key);
+      if (key === "contract/one") throw new Error("delete error");
+    },
+  } as unknown as KVNamespace;
+
+  await expect(deleteImagesBestEffort(store, ["contract/one", "contract/two"])).resolves.toBeUndefined();
+
+  expect(deleted).toEqual(["contract/one", "contract/two"]);
+});
+
+it("preserves a D1 persistence error after attempting every compensation deletion", async () => {
+  const deleted: string[] = [];
+  const store = {
+    delete: async (key: string) => {
+      deleted.push(key);
+      if (key === "contract/one") throw new Error("delete error");
+    },
+  } as unknown as KVNamespace;
+
+  await expect(runWithImageCleanupOnError(
+    store,
+    ["contract/one", "contract/two"],
+    async () => { throw new Error("original D1 persistence error"); },
+  )).rejects.toThrow("original D1 persistence error");
+
+  expect(deleted).toEqual(["contract/one", "contract/two"]);
 });

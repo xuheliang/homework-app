@@ -17,7 +17,7 @@ export async function putImagesWithRollback(
       written.push(image.key);
     }
   } catch (error) {
-    await deleteImages(store, written);
+    await deleteImagesBestEffort(store, written);
     throw error;
   }
 }
@@ -34,4 +34,24 @@ export async function deleteImages(
   keys: string[],
 ): Promise<void> {
   await Promise.all(keys.map((key) => store.delete(key)));
+}
+
+export async function deleteImagesBestEffort(
+  store: KVNamespace,
+  keys: string[],
+): Promise<void> {
+  await Promise.allSettled(keys.map((key) => store.delete(key)));
+}
+
+export async function runWithImageCleanupOnError<T>(
+  store: KVNamespace,
+  keys: string[],
+  operation: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    await deleteImagesBestEffort(store, keys);
+    throw error;
+  }
 }
