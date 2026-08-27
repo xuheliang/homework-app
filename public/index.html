@@ -92,8 +92,14 @@
 
             <section class="list-section">
               <div class="section-heading list-heading">
-                <div><span class="step-stamp">02</span><h3>已布置作业</h3></div>
-                <button id="refresh-admin" class="icon-button" type="button" aria-label="刷新作业">↻</button>
+                <div><span class="step-stamp">02</span><h3>任务清单</h3></div>
+                <div class="assignment-list-tools">
+                  <div class="segmented-control" role="group" aria-label="任务范围">
+                    <button class="assignment-scope-button active" type="button" data-scope="current" aria-pressed="true">当前任务</button>
+                    <button class="assignment-scope-button" type="button" data-scope="archived" aria-pressed="false">历史归档</button>
+                  </div>
+                  <button id="refresh-admin" class="icon-button" type="button" aria-label="刷新作业">↻</button>
+                </div>
               </div>
               <div id="admin-assignment-list" class="assignment-list"></div>
             </section>

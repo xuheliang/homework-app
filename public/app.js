@@ -1,12 +1,20 @@
 import { compressImage, formatBytes, validateImageFiles } from "./image-tools.js";
 import { createAsyncLock, createGenerationGate, createSubmissionLock } from "./ui-state.js";
+import {
+  assignmentActionConfirmation,
+  assignmentActionLabel,
+  assignmentPresentation,
+  deleteConfirmations,
+  shouldApplyAdminScopeResponse,
+} from "./assignment-ui.js";
 
-const state = { user: null, students: [], assignments: [] };
+const state = { user: null, students: [], assignments: [], adminScope: "current" };
 const preparedImages = new WeakMap();
 const previewUrls = new WeakMap();
 const selectionVersions = new WeakMap();
 const authGeneration = createGenerationGate();
 const studentLoadGeneration = createGenerationGate();
+const adminLoadGeneration = createGenerationGate();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
 
@@ -20,6 +28,17 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
+}
+
+function safeImageUrl(value) {
+  try {
+    const url = new URL(String(value ?? ""), window.location.origin);
+    return url.origin === window.location.origin && url.pathname.startsWith("/api/")
+      ? url.pathname + url.search + url.hash
+      : "";
+  } catch {
+    return "";
+  }
 }
 
 async function api(path, options = {}) {
@@ -98,6 +117,8 @@ function assignmentBadge(assignment) {
 function startAuthTransition() {
   const authEpoch = authGeneration.next();
   studentLoadGeneration.next();
+  adminLoadGeneration.next();
+  state.adminScope = "current";
   cleanupLiveSubmissionForms();
   return authEpoch;
 }
@@ -134,7 +155,8 @@ async function showApp(user) {
   if (user.role === "admin") {
     $("#admin-view").hidden = false;
     $("#student-view").hidden = true;
-    await loadAdmin();
+    updateAssignmentScopeControls();
+    await loadAdmin(authEpoch);
   } else {
     $("#admin-view").hidden = true;
     $("#student-view").hidden = false;
@@ -143,11 +165,33 @@ async function showApp(user) {
   }
 }
 
-async function loadAdmin() {
+function updateAssignmentScopeControls() {
+  $$(".assignment-scope-button").forEach((button) => {
+    const active = button.dataset.scope === state.adminScope;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function isAdminScopeResponseCurrent(authEpoch, loadEpoch, scope) {
+  return shouldApplyAdminScopeResponse({ authEpoch, loadEpoch, scope }, {
+    authEpoch: authGeneration.current(),
+    loadEpoch: adminLoadGeneration.current(),
+    scope: state.adminScope,
+    activeRole: state.user?.role,
+    selectedScope: state.adminScope,
+  });
+}
+
+async function loadAdmin(authEpoch = authGeneration.current()) {
+  const scope = state.adminScope;
+  const loadEpoch = adminLoadGeneration.next();
+  const assignmentsPath = scope === "archived" ? "/api/assignments?scope=archived" : "/api/assignments";
   const [students, assignments] = await Promise.all([
     api("/api/admin/students"),
-    api("/api/assignments"),
+    api(assignmentsPath),
   ]);
+  if (!isAdminScopeResponseCurrent(authEpoch, loadEpoch, scope)) return;
   state.students = students.students;
   state.assignments = assignments.assignments;
   renderAdminSummary();
@@ -195,7 +239,9 @@ function renderStudentList() {
 function renderAdminAssignments() {
   const container = $("#admin-assignment-list");
   if (state.assignments.length === 0) {
-    container.innerHTML = '<div class="empty-note">还没有作业，从上面布置第一项吧。</div>';
+    container.innerHTML = state.adminScope === "archived"
+      ? '<div class="empty-note">归档夹里还没有任务。</div>'
+      : '<div class="empty-note">还没有作业，从上面布置第一项吧。</div>';
     return;
   }
   container.innerHTML = state.assignments.map((assignment, index) => `
@@ -204,21 +250,38 @@ function renderAdminAssignments() {
       <div class="assignment-main">
         <h4>${escapeHtml(assignment.content)}</h4>
         <div class="meta-row">
+          <span class="badge state-${escapeHtml(assignment.status)}">${escapeHtml(assignmentPresentation(assignment.status).label)}</span>
           <span>截止 ${formatDate(assignment.dueAt)}</span>
           <span class="badge success">已交 ${assignment.submitted}</span>
           <span class="badge ${assignment.missing ? "danger" : "success"}">未交 ${assignment.missing}</span>
           <span>共 ${assignment.total} 人</span>
         </div>
       </div>
-      <div class="assignment-actions">
-        <button class="button button-secondary view-status" type="button" data-id="${assignment.id}">查看提交</button>
-        <input class="due-edit" type="datetime-local" value="${toDateTimeInput(assignment.dueAt)}" aria-label="修改完成时间" />
-        <button class="text-button save-due" type="button" data-id="${assignment.id}">保存完成时间</button>
-      </div>
+      <div class="assignment-actions">${renderAdminAssignmentActions(assignment)}</div>
     </article>
   `).join("");
-  $$(".view-status", container).forEach((button) => button.addEventListener("click", () => openStatus(button.dataset.id)));
+  $$(".assignment-action", container).forEach((button) => button.addEventListener("click", () => handleAssignmentAction(button)));
   $$(".save-due", container).forEach((button) => button.addEventListener("click", () => saveDueTime(button)));
+}
+
+function renderAdminAssignmentActions(assignment) {
+  const presentation = assignmentPresentation(assignment.status);
+  const id = Number(assignment.id);
+  const buttons = presentation.actions.map((action) => {
+    const classes = action === "view"
+      ? "button button-secondary"
+      : action === "delete"
+        ? "button button-danger"
+        : "button compact-button";
+    return `<button class="${classes} assignment-action" type="button" data-action="${action}" data-id="${id}">${assignmentActionLabel(action)}</button>`;
+  }).join("");
+  const dueEditor = assignment.status === "archived" ? "" : `
+    <label class="due-edit-label">完成时间
+      <input class="due-edit" type="datetime-local" value="${escapeHtml(toDateTimeInput(assignment.dueAt))}" aria-label="修改完成时间" />
+    </label>
+    <button class="text-button save-due" type="button" data-id="${id}">保存完成时间</button>
+  `;
+  return `${buttons}${dueEditor}`;
 }
 
 function isStudentSessionCurrent(authEpoch) {
@@ -418,12 +481,117 @@ function setSubmissionLocked(form, locked) {
   $$("button[type=submit]", form).forEach((control) => setBusy(control, locked));
 }
 
+function currentAdminAssignment(id) {
+  const assignmentId = Number(id);
+  if (!Number.isInteger(assignmentId)) return undefined;
+  const assignment = state.assignments.find((item) => item.id === assignmentId);
+  const belongsToScope = state.adminScope === "archived"
+    ? assignment?.status === "archived"
+    : assignment?.status === "published" || assignment?.status === "withdrawn";
+  return belongsToScope ? assignment : undefined;
+}
+
+function isAdminActionCurrent(authEpoch, scope, loadEpoch) {
+  return authGeneration.isCurrent(authEpoch)
+    && state.user?.role === "admin"
+    && state.adminScope === scope
+    && adminLoadGeneration.isCurrent(loadEpoch)
+    && !$("#admin-view").hidden;
+}
+
+async function handleAssignmentAction(button) {
+  if (button.dataset.busy === "true") return;
+  const assignment = currentAdminAssignment(button.dataset.id);
+  if (!assignment) return toast("这项任务已不在当前列表中，请刷新后重试", true);
+  const action = button.dataset.action;
+  if (action === "view") return openStatus(assignment.id);
+  if (!assignmentPresentation(assignment.status).actions.includes(action)) {
+    return toast("这项任务当前不能执行该操作，请刷新后重试", true);
+  }
+  if (action === "delete") return deleteArchivedAssignment(button, assignment);
+  const confirmation = assignmentActionConfirmation(action, assignment);
+  if (!confirmation) return toast("未知的任务操作", true);
+  if (!confirm(confirmation)) return;
+
+  const authEpoch = authGeneration.current();
+  const scope = state.adminScope;
+  const loadEpoch = adminLoadGeneration.current();
+  button.dataset.busy = "true";
+  setBusy(button, true);
+  try {
+    await api(`/api/admin/assignments/${assignment.id}/state`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    if (!isAdminActionCurrent(authEpoch, scope, loadEpoch)) return;
+    toast(`${assignmentActionLabel(action)}成功`);
+    await loadAdmin(authEpoch);
+  } catch (error) {
+    if (isAdminActionCurrent(authEpoch, scope, loadEpoch)) toast(error.message, true);
+  } finally {
+    if (isAdminActionCurrent(authEpoch, scope, loadEpoch) && button.isConnected) setBusy(button, false);
+    button.dataset.busy = "";
+  }
+}
+
+async function deleteArchivedAssignment(button, assignment) {
+  const [firstPrompt, secondPrompt] = deleteConfirmations();
+  if (!confirm(firstPrompt) || !confirm(secondPrompt)) return;
+  const authEpoch = authGeneration.current();
+  const scope = state.adminScope;
+  const loadEpoch = adminLoadGeneration.current();
+  button.dataset.busy = "true";
+  setBusy(button, true);
+  try {
+    await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+    });
+    if (!isAdminActionCurrent(authEpoch, scope, loadEpoch)) return;
+    toast("已永久删除归档任务");
+    await loadAdmin(authEpoch);
+  } catch (error) {
+    if (isAdminActionCurrent(authEpoch, scope, loadEpoch)) toast(error.message, true);
+  } finally {
+    if (isAdminActionCurrent(authEpoch, scope, loadEpoch) && button.isConnected) setBusy(button, false);
+    button.dataset.busy = "";
+  }
+}
+
+function renderStatusGallery(student) {
+  const images = [...(student.submission?.images ?? [])]
+    .sort((first, second) => first.position - second.position);
+  if (images.length === 0) return "";
+  return `
+    <section class="status-gallery" aria-label="${escapeHtml(student.name)} 的提交图片">
+      <div class="status-image-grid">
+        ${images.map((image, index) => {
+          const url = escapeHtml(safeImageUrl(image.url));
+          const position = index + 1;
+          return `<a href="${url}" target="_blank" rel="noopener" class="status-image-link">
+            <img src="${url}" alt="${escapeHtml(student.name)} 的第 ${position} 张提交图片" />
+            <span>第 ${position} 张</span>
+          </a>`;
+        }).join("")}
+      </div>
+    </section>
+  `;
+}
+
 async function openStatus(id) {
+  const assignment = currentAdminAssignment(id);
+  if (!assignment) return toast("这项任务已不在当前列表中，请刷新后重试", true);
+  const authEpoch = authGeneration.current();
+  const scope = state.adminScope;
+  const loadEpoch = adminLoadGeneration.current();
   const dialog = $("#status-dialog");
   $("#dialog-content").innerHTML = '<div class="empty-note">正在核对提交情况…</div>';
   dialog.showModal();
   try {
-    const result = await api(`/api/admin/assignments/${id}/status`);
+    const result = await api(`/api/admin/assignments/${assignment.id}/status`);
+    if (!isAdminActionCurrent(authEpoch, scope, loadEpoch) || !dialog.open) return;
     $("#dialog-title").textContent = result.assignment.content;
     $("#dialog-content").innerHTML = `
       <div class="dialog-summary">
@@ -434,33 +602,42 @@ async function openStatus(id) {
       <div class="status-students">
         ${result.students.map((student) => `
           <div class="status-row">
-            <div><strong>${escapeHtml(student.name)}</strong><div>${student.status === "missing" ? '<span class="badge danger">未提交</span>' : `<span class="badge ${student.submission.isLate ? "danger" : "success"}">${student.submission.isLate ? "迟交" : "按时提交"}</span> <small>${formatDate(student.submission.submittedAt)} · 第 ${student.submission.version} 次</small>`}</div></div>
-            ${student.submission ? `<a href="/api/submissions/${student.submission.id}/image" target="_blank" rel="noopener"><img src="/api/submissions/${student.submission.id}/image" alt="${escapeHtml(student.name)} 的作业截图" /></a>` : ""}
+            <div class="status-copy"><strong>${escapeHtml(student.name)}</strong><div>${student.status === "missing" ? '<span class="badge danger">未提交</span>' : `<span class="badge ${student.submission.isLate ? "danger" : "success"}">${student.submission.isLate ? "迟交" : "按时提交"}</span> <small>${formatDate(student.submission.submittedAt)} · 第 ${student.submission.version} 次</small>`}</div>${student.submission ? renderStatusGallery(student) : ""}</div>
           </div>
         `).join("")}
       </div>
     `;
   } catch (error) {
-    $("#dialog-content").innerHTML = `<div class="empty-note">${escapeHtml(error.message)}</div>`;
+    if (isAdminActionCurrent(authEpoch, scope, loadEpoch) && dialog.open) {
+      $("#dialog-content").innerHTML = `<div class="empty-note">${escapeHtml(error.message)}</div>`;
+    }
   }
 }
 
 async function saveDueTime(button) {
+  const assignment = currentAdminAssignment(button.dataset.id);
+  if (!assignment || assignment.status === "archived") {
+    return toast("这项任务已不在当前列表中，请刷新后重试", true);
+  }
   const input = $(".due-edit", button.parentElement);
   if (!input.value) return toast("请选择完成时间", true);
+  const authEpoch = authGeneration.current();
+  const scope = state.adminScope;
+  const loadEpoch = adminLoadGeneration.current();
   setBusy(button, true);
   try {
-    await api(`/api/admin/assignments/${button.dataset.id}`, {
+    await api(`/api/admin/assignments/${assignment.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ dueAt: new Date(input.value).toISOString() }),
     });
+    if (!isAdminActionCurrent(authEpoch, scope, loadEpoch)) return;
     toast("完成时间已更新，迟交状态已重新计算");
-    await loadAdmin();
+    await loadAdmin(authEpoch);
   } catch (error) {
-    toast(error.message, true);
+    if (isAdminActionCurrent(authEpoch, scope, loadEpoch)) toast(error.message, true);
   } finally {
-    setBusy(button, false);
+    if (isAdminActionCurrent(authEpoch, scope, loadEpoch) && button.isConnected) setBusy(button, false);
   }
 }
 
@@ -524,6 +701,21 @@ $$(".tab-button").forEach((button) => {
     $$(".tab-button").forEach((item) => item.classList.toggle("active", item === button));
     $("#admin-assignments-panel").hidden = button.dataset.tab !== "assignments";
     $("#admin-students-panel").hidden = button.dataset.tab !== "students";
+  });
+});
+
+$$(".assignment-scope-button").forEach((button) => {
+  button.addEventListener("click", async () => {
+    const scope = button.dataset.scope;
+    if (scope !== "current" && scope !== "archived") return;
+    if (state.adminScope === scope) return;
+    state.adminScope = scope;
+    updateAssignmentScopeControls();
+    try {
+      await loadAdmin(authGeneration.current());
+    } catch (error) {
+      if (state.user?.role === "admin" && state.adminScope === scope) toast(error.message, true);
+    }
   });
 });
 
@@ -602,7 +794,14 @@ $("#toggle-all-students").addEventListener("click", () => {
 });
 
 $("#refresh-admin").addEventListener("click", async () => {
-  try { await loadAdmin(); toast("已刷新"); } catch (error) { toast(error.message, true); }
+  const authEpoch = authGeneration.current();
+  const scope = state.adminScope;
+  try {
+    await loadAdmin(authEpoch);
+    if (authGeneration.isCurrent(authEpoch) && state.user?.role === "admin" && state.adminScope === scope) toast("已刷新");
+  } catch (error) {
+    if (authGeneration.isCurrent(authEpoch) && state.user?.role === "admin" && state.adminScope === scope) toast(error.message, true);
+  }
 });
 
 $("#close-dialog").addEventListener("click", () => $("#status-dialog").close());
