@@ -69,7 +69,11 @@ describe("image utility formatting and sizing", () => {
   });
 
   it("formats bytes as readable KB and MB", () => {
-    expect(formatBytes(1024)).toBe("1 KB");
+    expect(formatBytes(0)).toBe("1 KB");
+    expect(formatBytes(512)).toBe("1 KB");
+    expect(formatBytes(1536)).toBe("2 KB");
+    expect(formatBytes(MiB - 1)).toBe("1024 KB");
+    expect(formatBytes(MiB)).toBe("1.0 MB");
     expect(formatBytes(1.5 * MiB)).toBe("1.5 MB");
   });
 });

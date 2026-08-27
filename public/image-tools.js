@@ -46,9 +46,10 @@ export function scaledDimensions(width, height, maxDimension = 2000) {
 
 export function formatBytes(bytes) {
   const value = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
-  const unit = value >= TARGET_IMAGE_BYTES ? "MB" : "KB";
-  const divisor = unit === "MB" ? TARGET_IMAGE_BYTES : 1024;
-  return `${Number((value / divisor).toFixed(1))} ${unit}`;
+  if (value < TARGET_IMAGE_BYTES) {
+    return `${Math.max(1, Math.round(value / 1024))} KB`;
+  }
+  return `${(value / TARGET_IMAGE_BYTES).toFixed(1)} MB`;
 }
 
 export const browserAdapters = {
