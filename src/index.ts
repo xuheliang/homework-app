@@ -19,6 +19,8 @@ import {
 import { deleteImages, getImage, putImage } from "./image-store";
 import {
   assignmentStatus,
+  type AssignmentScope,
+  type AssignmentStateAction,
   clearStudents,
   createAssignmentRecord,
   deleteStudent,
@@ -30,6 +32,7 @@ import {
   submissionById,
   submissionKeysForStudent,
   targetDeadline,
+  transitionAssignment,
   updateAssignmentRecord,
 } from "./repository";
 
@@ -192,6 +195,26 @@ function assignmentStudentIds(value: unknown): number[] {
   return ids;
 }
 
+function parseAssignmentId(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new ApiError(400, "作业编号无效");
+  }
+  return parsed;
+}
+
+function assignmentStateAction(body: Record<string, unknown>): AssignmentStateAction {
+  const keys = Object.keys(body);
+  if (
+    keys.length !== 1
+    || keys[0] !== "action"
+    || !["withdraw", "publish", "archive", "unarchive"].includes(body.action as string)
+  ) {
+    throw new ApiError(400, "作业状态操作无效");
+  }
+  return body.action as AssignmentStateAction;
+}
+
 async function addAssignment(request: Request, env: Env): Promise<Response> {
   requireSameOrigin(request);
   await requireAdmin(request, env);
@@ -217,7 +240,7 @@ async function editAssignment(
 ): Promise<Response> {
   requireSameOrigin(request);
   await requireAdmin(request, env);
-  const assignmentId = Number(assignmentIdText);
+  const assignmentId = parseAssignmentId(assignmentIdText);
   const body = await readJsonObject(request);
   const content = assignmentContent(body.content, true);
   const dueAt = assignmentDueAt(body.dueAt, true);
@@ -225,7 +248,23 @@ async function editAssignment(
     throw new ApiError(400, "没有需要修改的内容");
   }
   const assignment = await updateAssignmentRecord(env.DB, assignmentId, { content, dueAt });
-  if (!assignment) throw new ApiError(404, "作业不存在");
+  if (assignment === "NOT_FOUND") throw new ApiError(404, "作业不存在");
+  if (assignment === "INVALID_STATE") throw new ApiError(409, "已归档作业不能修改");
+  return json({ assignment });
+}
+
+async function changeAssignmentState(
+  request: Request,
+  env: Env,
+  assignmentIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const assignmentId = parseAssignmentId(assignmentIdText);
+  const action = assignmentStateAction(await readJsonObject(request));
+  const assignment = await transitionAssignment(env.DB, assignmentId, action);
+  if (assignment === "NOT_FOUND") throw new ApiError(404, "作业不存在");
+  if (assignment === "INVALID_STATE") throw new ApiError(409, "作业当前状态不允许此操作");
   return json({ assignment });
 }
 
@@ -356,9 +395,17 @@ export default {
       }
       if (request.method === "GET" && url.pathname === "/api/assignments") {
         const session = requireSession(await getSession(request, env));
-        const assignments = session.role === "admin"
-          ? await listAdminAssignments(env.DB)
-          : await listStudentAssignments(env.DB, session.studentId!);
+        let assignments;
+        if (session.role === "admin") {
+          const scopes = url.searchParams.getAll("scope");
+          if (scopes.length > 1 || (scopes[0] !== undefined && scopes[0] !== "current" && scopes[0] !== "archived")) {
+            throw new ApiError(400, "作业范围无效");
+          }
+          const scope: AssignmentScope = scopes[0] === "archived" ? "archived" : "current";
+          assignments = await listAdminAssignments(env.DB, scope);
+        } else {
+          assignments = await listStudentAssignments(env.DB, session.studentId!);
+        }
         return json({ assignments });
       }
       if (request.method === "POST" && url.pathname === "/api/admin/assignments") {
@@ -369,9 +416,13 @@ export default {
       );
       if (request.method === "GET" && assignmentStatusMatch) {
         await requireAdmin(request, env);
-        const status = await assignmentStatus(env.DB, Number(assignmentStatusMatch[1]));
+        const status = await assignmentStatus(env.DB, parseAssignmentId(assignmentStatusMatch[1]));
         if (!status) throw new ApiError(404, "作业不存在");
         return json(status);
+      }
+      const assignmentStateMatch = url.pathname.match(/^\/api\/admin\/assignments\/(\d+)\/state$/);
+      if (request.method === "PATCH" && assignmentStateMatch) {
+        return await changeAssignmentState(request, env, assignmentStateMatch[1]);
       }
       const assignmentEditMatch = url.pathname.match(/^\/api\/admin\/assignments\/(\d+)$/);
       if (request.method === "PATCH" && assignmentEditMatch) {

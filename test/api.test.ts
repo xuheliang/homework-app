@@ -68,6 +68,14 @@ async function createAssignment(
   return (await response.json<{ assignment: { id: number; dueAt: number } }>()).assignment;
 }
 
+async function transitionAssignment(cookie: string, assignmentId: number, action: string) {
+  return api(`/api/admin/assignments/${assignmentId}/state`, {
+    method: "PATCH",
+    headers: { cookie, "content-type": "application/json" },
+    body: JSON.stringify({ action }),
+  });
+}
+
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions"),
@@ -329,6 +337,111 @@ describe("worker", () => {
     expect(response.status).toBe(200);
     expect(body.assignments).toHaveLength(1);
     expect(body.assignments[0].content).toBe("完成第 1 页练习");
+  });
+
+  it("withdraws a published assignment from the student list and publishes it again", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const studentCookie = await loginStudent(student.loginName);
+
+    const withdrawn = await transitionAssignment(adminCookie, assignment.id, "withdraw");
+    const hidden = await api("/api/assignments", { headers: { cookie: studentCookie } });
+    const republished = await transitionAssignment(adminCookie, assignment.id, "publish");
+    const visible = await api("/api/assignments", { headers: { cookie: studentCookie } });
+
+    expect(withdrawn.status).toBe(200);
+    expect((await hidden.json<{ assignments: unknown[] }>()).assignments).toHaveLength(0);
+    expect(republished.status).toBe(200);
+    expect((await republished.json<{ assignment: { status: string } }>()).assignment.status)
+      .toBe("published");
+    expect((await visible.json<{ assignments: unknown[] }>()).assignments).toHaveLength(1);
+  });
+
+  it("unarchives an assignment back to its withdrawn status", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+
+    expect((await transitionAssignment(adminCookie, assignment.id, "withdraw")).status).toBe(200);
+    expect((await transitionAssignment(adminCookie, assignment.id, "archive")).status).toBe(200);
+    const unarchived = await transitionAssignment(adminCookie, assignment.id, "unarchive");
+
+    expect(unarchived.status).toBe(200);
+    expect((await unarchived.json<{ assignment: { status: string; archivedFromStatus: unknown } }>())
+      .assignment).toMatchObject({ status: "withdrawn", archivedFromStatus: null });
+  });
+
+  it("lists archived assignments separately for administrators", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    expect((await transitionAssignment(adminCookie, assignment.id, "archive")).status).toBe(200);
+
+    const current = await api("/api/assignments", { headers: { cookie: adminCookie } });
+    const archived = await api("/api/assignments?scope=archived", { headers: { cookie: adminCookie } });
+    const invalidScope = await api("/api/assignments?scope=all", { headers: { cookie: adminCookie } });
+
+    expect((await current.json<{ assignments: unknown[] }>()).assignments).toHaveLength(0);
+    expect((await archived.json<{ assignments: Array<{ id: number; status: string }> }>()).assignments)
+      .toEqual([expect.objectContaining({ id: assignment.id, status: "archived" })]);
+    expect(invalidScope.status).toBe(400);
+  });
+
+  it("rejects invalid lifecycle transitions and editing archived assignments", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    expect((await transitionAssignment(adminCookie, assignment.id, "archive")).status).toBe(200);
+
+    const invalidTransition = await transitionAssignment(adminCookie, assignment.id, "withdraw");
+    const edit = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "PATCH",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ content: "不能修改" }),
+    });
+
+    expect(invalidTransition.status).toBe(409);
+    expect(edit.status).toBe(409);
+  });
+
+  it("keeps withdrawn and archived assignments hidden from students regardless of scope", async () => {
+    const adminCookie = await loginAdmin();
+    const students = await addTestStudents(adminCookie, ["zhangsan", "lisi"]);
+    const withdrawn = await createAssignment(adminCookie, [students[0].id]);
+    const archived = await createAssignment(adminCookie, [students[0].id]);
+    const published = await createAssignment(adminCookie, [students[0].id]);
+    expect((await transitionAssignment(adminCookie, withdrawn.id, "withdraw")).status).toBe(200);
+    expect((await transitionAssignment(adminCookie, archived.id, "archive")).status).toBe(200);
+    const studentCookie = await loginStudent(students[0].loginName);
+
+    const response = await api("/api/assignments?scope=archived", { headers: { cookie: studentCookie } });
+
+    expect(response.status).toBe(200);
+    expect((await response.json<{ assignments: Array<{ id: number; status: string }> }>()).assignments)
+      .toEqual([expect.objectContaining({ id: published.id, status: "published" })]);
+  });
+
+  it("requires same-origin administrator authorization and a valid state action", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const studentCookie = await loginStudent(student.loginName);
+
+    const missingOrigin = await exports.default.fetch(new Request(
+      `${baseUrl}/api/admin/assignments/${assignment.id}/state`,
+      {
+        method: "PATCH",
+        headers: { cookie: adminCookie, "content-type": "application/json" },
+        body: JSON.stringify({ action: "withdraw" }),
+      },
+    ));
+    const studentDenied = await transitionAssignment(studentCookie, assignment.id, "withdraw");
+    const invalidAction = await transitionAssignment(adminCookie, assignment.id, "delete");
+
+    expect(missingOrigin.status).toBe(403);
+    expect(studentDenied.status).toBe(403);
+    expect(invalidAction.status).toBe(400);
   });
 
   it("reports submitted and missing students to the administrator", async () => {

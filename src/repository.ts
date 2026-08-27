@@ -47,12 +47,19 @@ export async function clearStudents(db: D1Database): Promise<void> {
   await db.prepare("DELETE FROM students").run();
 }
 
+export type AssignmentStatus = "published" | "withdrawn" | "archived";
+export type AssignmentScope = "current" | "archived";
+export type AssignmentStateAction = "withdraw" | "publish" | "archive" | "unarchive";
+
 interface AssignmentRow {
   id: number;
   content: string;
   due_at: number;
   created_at: number;
   updated_at: number;
+  status: AssignmentStatus;
+  archived_from_status: Exclude<AssignmentStatus, "archived"> | null;
+  status_changed_at: number;
   total?: number;
   submitted?: number;
   submission_id?: number | null;
@@ -67,6 +74,9 @@ export interface AssignmentView {
   dueAt: number;
   createdAt: number;
   updatedAt: number;
+  status: AssignmentStatus;
+  archivedFromStatus: Exclude<AssignmentStatus, "archived"> | null;
+  statusChangedAt: number;
   total?: number;
   submitted?: number;
   missing?: number;
@@ -87,6 +97,9 @@ function assignmentView(row: AssignmentRow): AssignmentView {
     dueAt: row.due_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    status: row.status,
+    archivedFromStatus: row.archived_from_status,
+    statusChangedAt: row.status_changed_at,
     ...(total === undefined ? {} : { total }),
     ...(submitted === undefined ? {} : { submitted, missing: total! - submitted }),
     ...(row.submission_id === undefined
@@ -122,7 +135,8 @@ export async function createAssignmentRecord(
   const now = Date.now();
   const inserted = await db.prepare(
     `INSERT INTO assignments (content, due_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?) RETURNING id, content, due_at, created_at, updated_at`,
+     VALUES (?, ?, ?, ?) RETURNING id, content, due_at, created_at, updated_at,
+                                 status, archived_from_status, status_changed_at`,
   )
     .bind(content, dueAt, now, now)
     .first<AssignmentRow>();
@@ -142,14 +156,22 @@ export async function createAssignmentRecord(
   return assignmentView(inserted);
 }
 
-export async function listAdminAssignments(db: D1Database): Promise<AssignmentView[]> {
+export async function listAdminAssignments(
+  db: D1Database,
+  scope: AssignmentScope = "current",
+): Promise<AssignmentView[]> {
+  const statusFilter = scope === "archived"
+    ? "a.status = 'archived'"
+    : "a.status IN ('published', 'withdrawn')";
   const result = await db.prepare(
     `SELECT a.id, a.content, a.due_at, a.created_at, a.updated_at,
+            a.status, a.archived_from_status, a.status_changed_at,
             COUNT(t.student_id) AS total, COUNT(s.id) AS submitted
        FROM assignments a
        JOIN assignment_targets t ON t.assignment_id = a.id
        LEFT JOIN submissions s
          ON s.assignment_id = t.assignment_id AND s.student_id = t.student_id
+      WHERE ${statusFilter}
       GROUP BY a.id
       ORDER BY a.created_at DESC, a.id DESC`,
   ).all<AssignmentRow>();
@@ -162,12 +184,13 @@ export async function listStudentAssignments(
 ): Promise<AssignmentView[]> {
   const result = await db.prepare(
     `SELECT a.id, a.content, a.due_at, a.created_at, a.updated_at,
+            a.status, a.archived_from_status, a.status_changed_at,
             s.id AS submission_id, s.submitted_at, s.is_late, s.version
        FROM assignments a
        JOIN assignment_targets t ON t.assignment_id = a.id
        LEFT JOIN submissions s
          ON s.assignment_id = a.id AND s.student_id = t.student_id
-      WHERE t.student_id = ?
+      WHERE t.student_id = ? AND a.status = 'published'
       ORDER BY a.due_at DESC, a.id DESC`,
   )
     .bind(studentId)
@@ -186,7 +209,9 @@ interface StatusRow {
 
 export async function assignmentStatus(db: D1Database, assignmentId: number) {
   const assignment = await db.prepare(
-    "SELECT id, content, due_at, created_at, updated_at FROM assignments WHERE id = ?",
+    `SELECT id, content, due_at, created_at, updated_at,
+            status, archived_from_status, status_changed_at
+       FROM assignments WHERE id = ?`,
   )
     .bind(assignmentId)
     .first<AssignmentRow>();
@@ -226,17 +251,22 @@ export async function assignmentStatus(db: D1Database, assignmentId: number) {
   };
 }
 
+export type AssignmentUpdateResult = "NOT_FOUND" | "INVALID_STATE" | AssignmentView;
+
 export async function updateAssignmentRecord(
   db: D1Database,
   assignmentId: number,
   values: { content?: string; dueAt?: number },
-): Promise<AssignmentView | null> {
+): Promise<AssignmentUpdateResult> {
   const current = await db.prepare(
-    "SELECT id, content, due_at, created_at, updated_at FROM assignments WHERE id = ?",
+    `SELECT id, content, due_at, created_at, updated_at,
+            status, archived_from_status, status_changed_at
+       FROM assignments WHERE id = ?`,
   )
     .bind(assignmentId)
     .first<AssignmentRow>();
-  if (!current) return null;
+  if (!current) return "NOT_FOUND";
+  if (current.status === "archived") return "INVALID_STATE";
   const content = values.content ?? current.content;
   const dueAt = values.dueAt ?? current.due_at;
   const updatedAt = Date.now();
@@ -248,6 +278,51 @@ export async function updateAssignmentRecord(
     ).bind(dueAt, assignmentId),
   ]);
   return { ...assignmentView(current), content, dueAt, updatedAt };
+}
+
+export async function transitionAssignment(
+  db: D1Database,
+  assignmentId: number,
+  action: AssignmentStateAction,
+): Promise<"NOT_FOUND" | "INVALID_STATE" | AssignmentView> {
+  const current = await db.prepare(
+    `SELECT id, content, due_at, created_at, updated_at,
+            status, archived_from_status, status_changed_at
+       FROM assignments WHERE id = ?`,
+  )
+    .bind(assignmentId)
+    .first<AssignmentRow>();
+  if (!current) return "NOT_FOUND";
+
+  let status: AssignmentStatus;
+  let archivedFromStatus: Exclude<AssignmentStatus, "archived"> | null;
+  if (action === "withdraw" && current.status === "published") {
+    status = "withdrawn";
+    archivedFromStatus = null;
+  } else if (action === "publish" && current.status === "withdrawn") {
+    status = "published";
+    archivedFromStatus = null;
+  } else if (action === "archive" && (current.status === "published" || current.status === "withdrawn")) {
+    status = "archived";
+    archivedFromStatus = current.status;
+  } else if (action === "unarchive" && current.status === "archived" && current.archived_from_status) {
+    status = current.archived_from_status;
+    archivedFromStatus = null;
+  } else {
+    return "INVALID_STATE";
+  }
+
+  const now = Date.now();
+  const updated = await db.prepare(
+    `UPDATE assignments
+        SET status = ?, archived_from_status = ?, status_changed_at = ?, updated_at = ?
+      WHERE id = ? AND status = ?
+      RETURNING id, content, due_at, created_at, updated_at,
+                status, archived_from_status, status_changed_at`,
+  )
+    .bind(status, archivedFromStatus, now, now, assignmentId, current.status)
+    .first<AssignmentRow>();
+  return updated ? assignmentView(updated) : "INVALID_STATE";
 }
 
 export interface SubmissionView {
@@ -294,13 +369,18 @@ export async function targetDeadline(
   studentId: number,
 ): Promise<number | null> {
   const row = await db.prepare(
-    `SELECT a.due_at
+    `SELECT a.due_at, a.status, a.archived_from_status, a.status_changed_at
        FROM assignments a
        JOIN assignment_targets t ON t.assignment_id = a.id
       WHERE a.id = ? AND t.student_id = ?`,
   )
     .bind(assignmentId, studentId)
-    .first<{ due_at: number }>();
+    .first<{
+      due_at: number;
+      status: AssignmentStatus;
+      archived_from_status: Exclude<AssignmentStatus, "archived"> | null;
+      status_changed_at: number;
+    }>();
   return row?.due_at ?? null;
 }
 
