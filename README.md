@@ -25,8 +25,10 @@ npx wrangler dev --var ADMIN_PASSWORD:你的本地测试密码
 
 ```bash
 npm run check
-npm test -- --run
+npm run test:all
 ```
+
+`npm run test:all` 是提交前的完整验证命令，会依次运行 Cloudflare Worker/Vitest 测试和 happy-dom 浏览器交互回归测试。`npm test` 保留为本地监听模式；`npm test -- --run` 只运行 Cloudflare 测试，并按设计排除专用 DOM 测试，不能替代完整验证。
 
 ## 首次部署
 
