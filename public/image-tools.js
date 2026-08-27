@@ -52,6 +52,69 @@ export function formatBytes(bytes) {
   return `${(value / TARGET_IMAGE_BYTES).toFixed(1)} MB`;
 }
 
+function matchesAscii(bytes, offset, text) {
+  return text.split("").every((character, index) => bytes[offset + index] === character.charCodeAt(0));
+}
+
+function isPng(bytes) {
+  return bytes.length >= 8
+    && bytes[0] === 137
+    && matchesAscii(bytes, 1, "PNG")
+    && bytes[4] === 13
+    && bytes[5] === 10
+    && bytes[6] === 26
+    && bytes[7] === 10;
+}
+
+function pngHasAnimationChunk(bytes) {
+  if (!isPng(bytes)) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 8;
+  while (offset + 12 <= bytes.length) {
+    const length = view.getUint32(offset);
+    if (length > bytes.length - offset - 12) return false;
+    if (matchesAscii(bytes, offset + 4, "acTL")) return true;
+    if (matchesAscii(bytes, offset + 4, "IEND")) return false;
+    offset += 12 + length;
+  }
+  return false;
+}
+
+function webpHasAnimationChunk(bytes) {
+  if (bytes.length < 12 || !matchesAscii(bytes, 0, "RIFF") || !matchesAscii(bytes, 8, "WEBP")) {
+    return false;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const length = view.getUint32(offset + 4, true);
+    const paddedLength = length + (length % 2);
+    if (paddedLength > bytes.length - offset - 8) return false;
+    if (matchesAscii(bytes, offset, "ANIM") || matchesAscii(bytes, offset, "ANMF")) return true;
+    offset += 8 + paddedLength;
+  }
+  return false;
+}
+
+export function isAnimatedImageBytes(type, source) {
+  if (type === "image/gif") return true;
+  const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+  if (type === "image/png") return pngHasAnimationChunk(bytes);
+  if (type === "image/webp") return webpHasAnimationChunk(bytes);
+  return false;
+}
+
+async function isAnimatedImage(file) {
+  if (file?.type === "image/gif") return true;
+  if (file?.type !== "image/png" && file?.type !== "image/webp") return false;
+  if (typeof file.arrayBuffer !== "function") return true;
+  try {
+    return isAnimatedImageBytes(file.type, await file.arrayBuffer());
+  } catch {
+    return true;
+  }
+}
+
 export const browserAdapters = {
   decode(file) {
     if (typeof createImageBitmap !== "function") {
@@ -108,6 +171,11 @@ export async function compressImage(file, options = {}, adapters = browserAdapte
   const originalIsSafe = Number.isFinite(originalSize) && originalSize > 0 && originalSize <= MAX_IMAGE_BYTES;
 
   if (originalIsSafe && originalSize <= targetBytes) return file;
+
+  if (await isAnimatedImage(file)) {
+    if (originalIsSafe) return file;
+    throw compressionFailure();
+  }
 
   let decoded;
   try {

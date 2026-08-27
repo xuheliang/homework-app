@@ -6,6 +6,7 @@ import {
   browserAdapters,
   compressImage,
   formatBytes,
+  isAnimatedImageBytes,
   scaledDimensions,
   validateImageFiles,
 } from "../public/image-tools.js";
@@ -14,6 +15,27 @@ const MiB = 1024 * 1024;
 
 function image(name, size, type = "image/jpeg") {
   return { name, size, type };
+}
+
+function bytesFile(name, size, type, bytes) {
+  const data = Uint8Array.from(bytes);
+  return { name, size, type, arrayBuffer: async () => data.buffer };
+}
+
+function pngBytes(...chunkTypes) {
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10];
+  const chunks = chunkTypes.flatMap((type) => [0, 0, 0, 0, ...type].map((value) =>
+    typeof value === "string" ? value.charCodeAt(0) : value,
+  ).concat([0, 0, 0, 0]));
+  return [...signature, ...chunks];
+}
+
+function webpBytes(...chunkTypes) {
+  const chunks = chunkTypes.flatMap((type) => [
+    ...type.split("").map((character) => character.charCodeAt(0)),
+    0, 0, 0, 0,
+  ]);
+  return [82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80, ...chunks];
 }
 
 function compressionAdapters(encodedSizes, { decodeError, encodeError } = {}) {
@@ -115,6 +137,46 @@ describe("compressImage", () => {
     expect(decode).not.toHaveBeenCalled();
   });
 
+  it("preserves GIFs above the compression target without decoding", async () => {
+    const file = image("animated.gif", 2 * MiB, "image/gif");
+    const { adapters, decode } = compressionAdapters([]);
+
+    await expect(compressImage(file, {}, adapters)).resolves.toBe(file);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it("preserves uninspectable PNGs as potentially animated", async () => {
+    const file = image("unknown.png", 2 * MiB, "image/png");
+    const { adapters, decode } = compressionAdapters([]);
+
+    await expect(compressImage(file, {}, adapters)).resolves.toBe(file);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it("detects APNG and animated WebP chunks while leaving static images compressible", async () => {
+    const apng = pngBytes("IHDR", "acTL", "IEND");
+    const animatedWebp = webpBytes("VP8X", "ANIM");
+    expect(isAnimatedImageBytes("image/png", apng)).toBe(true);
+    expect(isAnimatedImageBytes("image/webp", animatedWebp)).toBe(true);
+    expect(isAnimatedImageBytes("image/png", pngBytes("IHDR", "IDAT", "IEND"))).toBe(false);
+    expect(isAnimatedImageBytes("image/webp", webpBytes("VP8X", "VP8 "))).toBe(false);
+
+    const staticPng = bytesFile("static.png", 2 * MiB, "image/png", pngBytes("IHDR", "IDAT", "IEND"));
+    const staticWebp = bytesFile("static.webp", 2 * MiB, "image/webp", webpBytes("VP8X", "VP8 "));
+    const { adapters, decode } = compressionAdapters([TARGET_IMAGE_BYTES, TARGET_IMAGE_BYTES]);
+    await compressImage(staticPng, {}, adapters);
+    await compressImage(staticWebp, {}, adapters);
+    expect(decode).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects animated images over the server cap without decoding", async () => {
+    const file = image("huge.gif", 9 * MiB, "image/gif");
+    const { adapters, decode } = compressionAdapters([]);
+
+    await expect(compressImage(file, {}, adapters)).rejects.toThrow("图片压缩失败，请更换图片");
+    expect(decode).not.toHaveBeenCalled();
+  });
+
   it("tries qualities in order and stops at the target", async () => {
     const { adapters, encode, createFile, close } = compressionAdapters([
       2 * MiB,
@@ -122,7 +184,7 @@ describe("compressImage", () => {
       TARGET_IMAGE_BYTES,
     ]);
 
-    const result = await compressImage(image("photo.png", 3 * MiB), {}, adapters);
+    const result = await compressImage(image("photo.jpeg", 3 * MiB), {}, adapters);
 
     expect(encode.mock.calls.map((call) => call[2])).toEqual([0.88, 0.8, 0.72]);
     expect(result).toMatchObject({ name: "photo.jpg", type: "image/jpeg", size: TARGET_IMAGE_BYTES });
@@ -133,14 +195,14 @@ describe("compressImage", () => {
   it("returns the smallest valid candidate when none reaches the target", async () => {
     const { adapters, close } = compressionAdapters([2.4 * MiB, 2.1 * MiB, 1.8 * MiB, 1.4 * MiB, 1.2 * MiB]);
 
-    const result = await compressImage(image("photo.webp", 3 * MiB), {}, adapters);
+    const result = await compressImage(image("photo.jpeg", 3 * MiB), {}, adapters);
 
     expect(result).toMatchObject({ name: "photo.jpg", type: "image/jpeg", size: 1.2 * MiB });
     expect(close).toHaveBeenCalledOnce();
   });
 
   it("falls back to the original when decoding is unavailable or compression is not smaller", async () => {
-    const original = image("photo.gif", 2 * MiB, "image/gif");
+    const original = image("photo.jpg", 2 * MiB);
     const unavailable = compressionAdapters([], { decodeError: new Error("not supported") });
     await expect(compressImage(original, {}, unavailable.adapters)).resolves.toBe(original);
     expect(unavailable.close).not.toHaveBeenCalled();
@@ -160,7 +222,17 @@ describe("compressImage", () => {
   it("never returns a result above the server cap", async () => {
     const { adapters, close } = compressionAdapters([9 * MiB, 9 * MiB, 9 * MiB, 9 * MiB, 9 * MiB]);
 
-    await expect(compressImage(image("huge.png", 9 * MiB), {}, adapters))
+    const hugePng = bytesFile("huge.png", 9 * MiB, "image/png", pngBytes("IHDR", "IDAT", "IEND"));
+    await expect(compressImage(hugePng, {}, adapters))
+      .rejects.toThrow("图片压缩失败，请更换图片");
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("rejects an over-cap encoded candidate even when it is smaller than the original", async () => {
+    const { adapters, close } = compressionAdapters([8.5 * MiB, 8.5 * MiB, 8.5 * MiB, 8.5 * MiB, 8.5 * MiB]);
+
+    const hugePng = bytesFile("huge.png", 9 * MiB, "image/png", pngBytes("IHDR", "IDAT", "IEND"));
+    await expect(compressImage(hugePng, {}, adapters))
       .rejects.toThrow("图片压缩失败，请更换图片");
     expect(close).toHaveBeenCalledOnce();
   });
