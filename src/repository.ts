@@ -25,35 +25,62 @@ export async function listStudents(db: D1Database): Promise<StudentView[]> {
   }));
 }
 
-export async function submissionKeysForStudent(
+async function queueImagesAndDeleteStudents(
   db: D1Database,
   studentId?: number,
-): Promise<string[]> {
-  const statement = studentId === undefined
-    ? db.prepare(
-      `SELECT object_key FROM submissions
-       UNION SELECT object_key FROM submission_images`,
-    )
-    : db.prepare(
-      `SELECT s.object_key FROM submissions s WHERE s.student_id = ?
-       UNION
-       SELECT i.object_key FROM submission_images i
+): Promise<number> {
+  const now = Date.now();
+  const filter = studentId === undefined ? "" : "WHERE s.student_id = ?";
+  const queueImages = db.prepare(
+    `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+     SELECT i.object_key, ?
+       FROM submission_images i
        JOIN submissions s ON s.id = i.submission_id
-       WHERE s.student_id = ?`,
-    ).bind(studentId, studentId);
-  const result = await statement.all<{ object_key: string }>();
-  return result.results.map((row) => row.object_key);
+       ${filter}`,
+  ).bind(now, ...(studentId === undefined ? [] : [studentId]));
+  // Keep compatibility with rows written by older workers where the legacy key
+  // may no longer match position zero in submission_images.
+  const queueLegacyKeys = db.prepare(
+    `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+     SELECT s.object_key, ? FROM submissions s ${filter}`,
+  ).bind(now, ...(studentId === undefined ? [] : [studentId]));
+  const deleteStudents = studentId === undefined
+    ? db.prepare("DELETE FROM students")
+    : db.prepare("DELETE FROM students WHERE id = ?").bind(studentId);
+  const results = await db.batch([queueImages, queueLegacyKeys, deleteStudents]);
+  return results[2].meta.changes ?? 0;
 }
 
 export async function deleteStudent(db: D1Database, studentId: number): Promise<boolean> {
-  const result = await db.prepare("DELETE FROM students WHERE id = ?")
-    .bind(studentId)
-    .run();
-  return (result.meta.changes ?? 0) > 0;
+  return (await queueImagesAndDeleteStudents(db, studentId)) > 0;
 }
 
 export async function clearStudents(db: D1Database): Promise<void> {
-  await db.prepare("DELETE FROM students").run();
+  await queueImagesAndDeleteStudents(db);
+}
+
+export async function queuedImageKeys(db: D1Database, limit = 50): Promise<string[]> {
+  const result = await db.prepare(
+    `SELECT object_key FROM image_deletion_queue
+      ORDER BY queued_at, object_key LIMIT ?`,
+  ).bind(limit).all<{ object_key: string }>();
+  return result.results.map((row) => row.object_key);
+}
+
+export async function markImageDeletesSucceeded(db: D1Database, keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  await db.batch(keys.map((key) => db.prepare(
+    "DELETE FROM image_deletion_queue WHERE object_key = ?",
+  ).bind(key)));
+}
+
+export async function markImageDeletesFailed(db: D1Database, keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  await db.batch(keys.map((key) => db.prepare(
+    `UPDATE image_deletion_queue
+        SET attempts = attempts + 1, last_error = 'KV_DELETE_FAILED'
+      WHERE object_key = ?`,
+  ).bind(key)));
 }
 
 export type AssignmentStatus = "published" | "withdrawn" | "archived";
@@ -367,6 +394,44 @@ export async function transitionAssignment(
     .bind(status, archivedFromStatus, now, now, assignmentId, current.status)
     .first<AssignmentRow>();
   return updated ? assignmentView(updated) : "INVALID_STATE";
+}
+
+export type DeleteArchivedAssignmentResult = "NOT_FOUND" | "INVALID_STATE" | "DELETED";
+
+export async function deleteArchivedAssignment(
+  db: D1Database,
+  assignmentId: number,
+): Promise<DeleteArchivedAssignmentResult> {
+  const now = Date.now();
+  const [, , deleted] = await db.batch([
+    db.prepare(
+      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+       SELECT i.object_key, ?
+         FROM submission_images i
+         JOIN submissions s ON s.id = i.submission_id
+         JOIN assignments a ON a.id = s.assignment_id
+        WHERE a.id = ? AND a.status = 'archived'`,
+    ).bind(now, assignmentId),
+    // A pre-multi-image worker can leave this legacy key different from image
+    // metadata. Queue it too so deletion cannot leak that object.
+    db.prepare(
+      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+       SELECT s.object_key, ?
+         FROM submissions s
+         JOIN assignments a ON a.id = s.assignment_id
+        WHERE a.id = ? AND a.status = 'archived'`,
+    ).bind(now, assignmentId),
+    // This predicate is deliberately repeated on DELETE to close the
+    // status-check/delete race while the batch stays atomic with queueing.
+    db.prepare(
+      "DELETE FROM assignments WHERE id = ? AND status = 'archived' RETURNING id",
+    ).bind(assignmentId),
+  ]);
+  if (deleted.results[0]) return "DELETED";
+  const existing = await db.prepare("SELECT id FROM assignments WHERE id = ?")
+    .bind(assignmentId)
+    .first<{ id: number }>();
+  return existing ? "INVALID_STATE" : "NOT_FOUND";
 }
 
 export interface SubmissionView {

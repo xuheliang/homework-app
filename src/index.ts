@@ -29,19 +29,35 @@ import {
   type AssignmentStateAction,
   clearStudents,
   createAssignmentRecord,
+  deleteArchivedAssignment,
   deleteStudent,
   listAdminAssignments,
   listStudentAssignments,
   listStudents,
+  markImageDeletesFailed,
+  markImageDeletesSucceeded,
+  queuedImageKeys,
   saveSubmissionWithImages,
   SubmissionNotEligibleError,
   submissionImageById,
   submissionById,
-  submissionKeysForStudent,
   targetAssignment,
   transitionAssignment,
   updateAssignmentRecord,
 } from "./repository";
+
+export async function flushImageDeletionQueue(env: Env): Promise<void> {
+  try {
+    const keys = await queuedImageKeys(env.DB, 50);
+    if (keys.length === 0) return;
+    const { deleted, failed } = await deleteImages(env.SUBMISSIONS, keys);
+    if (deleted.length > 0) await markImageDeletesSucceeded(env.DB, deleted);
+    if (failed.length > 0) await markImageDeletesFailed(env.DB, failed);
+  } catch {
+    // The D1 queue is authoritative. A failed best-effort flush must never
+    // turn a completed business mutation into an HTTP failure.
+  }
+}
 
 function publicImages(images: Array<{ id: number; position: number }>) {
   return images.map((image) => ({
@@ -175,11 +191,10 @@ async function removeStudent(
   if (!Number.isInteger(studentId) || studentId <= 0) {
     throw new ApiError(400, "学生编号无效");
   }
-  const keys = await submissionKeysForStudent(env.DB, studentId);
-  await deleteImages(env.SUBMISSIONS, keys);
   if (!(await deleteStudent(env.DB, studentId))) {
     throw new ApiError(404, "学生不存在");
   }
+  await flushImageDeletionQueue(env);
   return new Response(null, { status: 204 });
 }
 
@@ -190,9 +205,8 @@ async function removeAllStudents(request: Request, env: Env): Promise<Response> 
   if (body.confirm !== "CLEAR_ALL") {
     throw new ApiError(400, "需要确认清空全部学生");
   }
-  const keys = await submissionKeysForStudent(env.DB);
-  await deleteImages(env.SUBMISSIONS, keys);
   await clearStudents(env.DB);
+  await flushImageDeletionQueue(env);
   return new Response(null, { status: 204 });
 }
 
@@ -281,6 +295,25 @@ async function editAssignment(
   return json({ assignment });
 }
 
+async function removeArchivedAssignment(
+  request: Request,
+  env: Env,
+  assignmentIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const assignmentId = parseAssignmentId(assignmentIdText);
+  const body = await readJsonObject(request);
+  if (body.confirm !== "DELETE_ARCHIVED_ASSIGNMENT") {
+    throw new ApiError(400, "需要确认永久删除已归档作业");
+  }
+  const deleted = await deleteArchivedAssignment(env.DB, assignmentId);
+  if (deleted === "NOT_FOUND") throw new ApiError(404, "作业不存在");
+  if (deleted === "INVALID_STATE") throw new ApiError(409, "仅可永久删除已归档作业");
+  await flushImageDeletionQueue(env);
+  return new Response(null, { status: 204 });
+}
+
 async function changeAssignmentState(
   request: Request,
   env: Env,
@@ -366,11 +399,7 @@ async function submitImage(
     }
     throw error;
   }
-  try {
-    await deleteImages(env.SUBMISSIONS, submission.obsoleteObjectKeys);
-  } catch {
-    // Persistence and the durable queue succeeded; deletion is best-effort here.
-  }
+  await flushImageDeletionQueue(env);
   return json(
     {
       submission: {
@@ -508,6 +537,9 @@ export default {
       const assignmentEditMatch = url.pathname.match(/^\/api\/admin\/assignments\/(\d+)$/);
       if (request.method === "PATCH" && assignmentEditMatch) {
         return await editAssignment(request, env, assignmentEditMatch[1]);
+      }
+      if (request.method === "DELETE" && assignmentEditMatch) {
+        return await removeArchivedAssignment(request, env, assignmentEditMatch[1]);
       }
       const submissionUploadMatch = url.pathname.match(
         /^\/api\/assignments\/(\d+)\/submission$/,

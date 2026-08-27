@@ -1,6 +1,12 @@
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { saveSubmissionWithImages, targetAssignment } from "../src/repository";
+import {
+  markImageDeletesFailed,
+  queuedImageKeys,
+  saveSubmissionWithImages,
+  targetAssignment,
+} from "../src/repository";
+import { flushImageDeletionQueue } from "../src/index";
 
 const baseUrl = "https://example.com";
 
@@ -94,6 +100,7 @@ async function transitionAssignment(cookie: string, assignmentId: number, action
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions"),
+    env.DB.prepare("DELETE FROM image_deletion_queue"),
     env.DB.prepare("DELETE FROM submissions"),
     env.DB.prepare("DELETE FROM assignment_targets"),
     env.DB.prepare("DELETE FROM assignments"),
@@ -416,6 +423,181 @@ describe("worker", () => {
     expect((await archived.json<{ assignments: Array<{ id: number; status: string }> }>()).assignments)
       .toEqual([expect.objectContaining({ id: assignment.id, status: "archived" })]);
     expect(invalidScope.status).toBe(400);
+  });
+
+  it("permanently deletes an archived assignment only after exact admin confirmation", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const studentCookie = await loginStudent(student.loginName);
+
+    const nonArchived = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "DELETE",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+    });
+    expect(nonArchived.status).toBe(409);
+    expect((await transitionAssignment(adminCookie, assignment.id, "archive")).status).toBe(200);
+
+    const missingConfirmation = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "DELETE", headers: { cookie: adminCookie, "content-type": "application/json" }, body: "{}",
+    });
+    const wrongConfirmation = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "DELETE", headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE" }),
+    });
+    const studentAttempt = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "DELETE", headers: { cookie: studentCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+    });
+    const noOrigin = await exports.default.fetch(new Request(
+      `${baseUrl}/api/admin/assignments/${assignment.id}`,
+      { method: "DELETE", headers: { cookie: adminCookie, "content-type": "application/json" },
+        body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }) },
+    ));
+
+    expect(missingConfirmation.status).toBe(400);
+    expect(wrongConfirmation.status).toBe(400);
+    expect(studentAttempt.status).toBe(403);
+    expect(noOrigin.status).toBe(403);
+
+    const deleted = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "DELETE", headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+    });
+    expect(deleted.status).toBe(204);
+    const missing = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "DELETE", headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+    });
+    expect(missing.status).toBe(404);
+  });
+
+  it("permanently deletes every archived submission image and its records", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const studentCookie = await loginStudent(student.loginName);
+    const uploaded = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST", headers: { cookie: studentCookie },
+      body: uploadImages([1, 2, 3, 4, 5].map((value) => imageFile([value]))),
+    });
+    expect(uploaded.status).toBe(201);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(5);
+    expect((await transitionAssignment(adminCookie, assignment.id, "archive")).status).toBe(200);
+
+    const deleted = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "DELETE", headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+    });
+
+    expect(deleted.status).toBe(204);
+    for (const table of ["assignments", "assignment_targets", "submissions", "submission_images"]) {
+      expect(await env.DB.prepare(`SELECT COUNT(*) AS count FROM ${table}`).first("count")).toBe(0);
+    }
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(0);
+    expect(await queuedImageKeys(env.DB)).toEqual([]);
+  });
+
+  it("permanently deletes a legacy submission key that differs from image metadata", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const studentCookie = await loginStudent(student.loginName);
+    const upload = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST", headers: { cookie: studentCookie }, body: uploadImages([imageFile([1])]),
+    });
+    const submission = (await upload.json<{ submission: { id: number } }>()).submission;
+    const legacyKey = "submissions/old-worker/archive-delete.png";
+    await env.SUBMISSIONS.put(legacyKey, "legacy");
+    await env.DB.prepare("UPDATE submissions SET object_key = ? WHERE id = ?")
+      .bind(legacyKey, submission.id)
+      .run();
+    await transitionAssignment(adminCookie, assignment.id, "archive");
+
+    const deleted = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "DELETE", headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+    });
+
+    expect(deleted.status).toBe(204);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(0);
+  });
+
+  it("retains failed KV deletions in the durable queue with their retry metadata", async () => {
+    await env.DB.prepare(
+      "INSERT INTO image_deletion_queue (object_key, queued_at) VALUES (?, ?)",
+    ).bind("retry/me.png", Date.now()).run();
+
+    await markImageDeletesFailed(env.DB, ["retry/me.png"]);
+
+    expect(await env.DB.prepare(
+      "SELECT attempts, last_error FROM image_deletion_queue WHERE object_key = ?",
+    ).bind("retry/me.png").first()).toEqual({ attempts: 1, last_error: "KV_DELETE_FAILED" });
+    expect(await queuedImageKeys(env.DB)).toEqual(["retry/me.png"]);
+  });
+
+  it("keeps failed archive-delete KV work queued and retries it later", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const studentCookie = await loginStudent(student.loginName);
+    await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST", headers: { cookie: studentCookie },
+      body: uploadImages([imageFile([1]), imageFile([2])]),
+    });
+    await transitionAssignment(adminCookie, assignment.id, "archive");
+    const store = env.SUBMISSIONS as unknown as { delete: KVNamespace["delete"] };
+    const originalDelete = store.delete.bind(env.SUBMISSIONS);
+    store.delete = async () => { throw new Error("KV unavailable"); };
+    try {
+      const deleted = await api(`/api/admin/assignments/${assignment.id}`, {
+        method: "DELETE", headers: { cookie: adminCookie, "content-type": "application/json" },
+        body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+      });
+      expect(deleted.status).toBe(204);
+      expect(await queuedImageKeys(env.DB)).toHaveLength(2);
+      expect(await env.DB.prepare(
+        "SELECT attempts, last_error FROM image_deletion_queue ORDER BY object_key LIMIT 1",
+      ).first()).toEqual({ attempts: 1, last_error: "KV_DELETE_FAILED" });
+    } finally {
+      store.delete = originalDelete;
+    }
+
+    await flushImageDeletionQueue(env);
+    expect(await queuedImageKeys(env.DB)).toEqual([]);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(0);
+  });
+
+  it("queues and removes every image when deleting students singly or in bulk", async () => {
+    const adminCookie = await loginAdmin();
+    const students = await addTestStudents(adminCookie, ["zhangsan", "lisi"]);
+    const first = await createAssignment(adminCookie, [students[0].id]);
+    const firstCookie = await loginStudent(students[0].loginName);
+    await api(`/api/assignments/${first.id}/submission`, {
+      method: "POST", headers: { cookie: firstCookie },
+      body: uploadImages([imageFile([1]), imageFile([2]), imageFile([3])]),
+    });
+
+    const deleteFirst = await api(`/api/admin/students/${students[0].id}`, {
+      method: "DELETE", headers: { cookie: adminCookie },
+    });
+    expect(deleteFirst.status).toBe(204);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(0);
+
+    const second = await createAssignment(adminCookie, [students[1].id]);
+    const secondCookie = await loginStudent(students[1].loginName);
+    await api(`/api/assignments/${second.id}/submission`, {
+      method: "POST", headers: { cookie: secondCookie },
+      body: uploadImages([imageFile([4]), imageFile([5])]),
+    });
+    const clear = await api("/api/admin/students", {
+      method: "DELETE", headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "CLEAR_ALL" }),
+    });
+    expect(clear.status).toBe(204);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(0);
+    expect(await queuedImageKeys(env.DB)).toEqual([]);
   });
 
   it("rejects invalid lifecycle transitions and editing archived assignments", async () => {

@@ -32,8 +32,15 @@ export async function getImage(
 export async function deleteImages(
   store: KVNamespace,
   keys: string[],
-): Promise<void> {
-  await Promise.all(keys.map((key) => store.delete(key)));
+): Promise<{ deleted: string[]; failed: string[] }> {
+  const results = await Promise.allSettled(keys.map((key) => Promise.resolve().then(() => store.delete(key))));
+  const deleted: string[] = [];
+  const failed: string[] = [];
+  for (const [index, result] of results.entries()) {
+    if (result.status === "fulfilled") deleted.push(keys[index]);
+    else failed.push(keys[index]);
+  }
+  return { deleted, failed };
 }
 
 export async function deleteImagesBestEffort(
