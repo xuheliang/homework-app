@@ -47,15 +47,20 @@ import {
 } from "./repository";
 
 export async function flushImageDeletionQueue(env: Env): Promise<void> {
+  const keys = await queuedImageKeys(env.DB, 50);
+  if (keys.length === 0) return;
+  const { deleted, failed } = await deleteImages(env.SUBMISSIONS, keys);
+  if (deleted.length > 0) await markImageDeletesSucceeded(env.DB, deleted);
+  if (failed.length > 0) await markImageDeletesFailed(env.DB, failed);
+}
+
+async function flushImageDeletionQueueBestEffort(env: Env): Promise<void> {
   try {
-    const keys = await queuedImageKeys(env.DB, 50);
-    if (keys.length === 0) return;
-    const { deleted, failed } = await deleteImages(env.SUBMISSIONS, keys);
-    if (deleted.length > 0) await markImageDeletesSucceeded(env.DB, deleted);
-    if (failed.length > 0) await markImageDeletesFailed(env.DB, failed);
-  } catch {
+    await flushImageDeletionQueue(env);
+  } catch (error) {
     // The D1 queue is authoritative. A failed best-effort flush must never
     // turn a completed business mutation into an HTTP failure.
+    console.error("Best-effort image deletion queue flush failed", error);
   }
 }
 
@@ -194,7 +199,7 @@ async function removeStudent(
   if (!(await deleteStudent(env.DB, studentId))) {
     throw new ApiError(404, "学生不存在");
   }
-  await flushImageDeletionQueue(env);
+  await flushImageDeletionQueueBestEffort(env);
   return new Response(null, { status: 204 });
 }
 
@@ -206,7 +211,7 @@ async function removeAllStudents(request: Request, env: Env): Promise<Response> 
     throw new ApiError(400, "需要确认清空全部学生");
   }
   await clearStudents(env.DB);
-  await flushImageDeletionQueue(env);
+  await flushImageDeletionQueueBestEffort(env);
   return new Response(null, { status: 204 });
 }
 
@@ -310,7 +315,7 @@ async function removeArchivedAssignment(
   const deleted = await deleteArchivedAssignment(env.DB, assignmentId);
   if (deleted === "NOT_FOUND") throw new ApiError(404, "作业不存在");
   if (deleted === "INVALID_STATE") throw new ApiError(409, "仅可永久删除已归档作业");
-  await flushImageDeletionQueue(env);
+  await flushImageDeletionQueueBestEffort(env);
   return new Response(null, { status: 204 });
 }
 
@@ -399,7 +404,7 @@ async function submitImage(
     }
     throw error;
   }
-  await flushImageDeletionQueue(env);
+  await flushImageDeletionQueueBestEffort(env);
   return json(
     {
       submission: {
@@ -562,5 +567,11 @@ export default {
     } catch (error) {
       return errorResponse(error);
     }
+  },
+  scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
+    ctx.waitUntil(flushImageDeletionQueue(env).catch((error) => {
+      console.error("Scheduled image deletion queue flush failed", error);
+      throw error;
+    }));
   },
 } satisfies ExportedHandler<Env>;

@@ -6,7 +6,7 @@ import {
   saveSubmissionWithImages,
   targetAssignment,
 } from "../src/repository";
-import { flushImageDeletionQueue } from "../src/index";
+import worker, { flushImageDeletionQueue } from "../src/index";
 
 const baseUrl = "https://example.com";
 
@@ -16,6 +16,23 @@ function api(path: string, init?: RequestInit): Promise<Response> {
     headers.set("origin", baseUrl);
   }
   return exports.default.fetch(new Request(`${baseUrl}${path}`, { ...init, headers }));
+}
+
+async function runScheduledCleanup(scheduledEnv: Env = env): Promise<void> {
+  let scheduledWork: Promise<unknown> | undefined;
+  const handler = worker as unknown as {
+    scheduled: (controller: ScheduledController, runtimeEnv: Env, ctx: ExecutionContext) => void;
+  };
+
+  handler.scheduled({} as ScheduledController, scheduledEnv, {
+    waitUntil(promise) {
+      scheduledWork = promise;
+    },
+    passThroughOnException() {},
+  });
+
+  expect(scheduledWork).toBeDefined();
+  await scheduledWork;
 }
 
 function jsonBody(value: unknown): Pick<RequestInit, "headers" | "body"> {
@@ -111,6 +128,63 @@ beforeEach(async () => {
 });
 
 describe("worker", () => {
+  it("deletes queued images from the scheduled cleanup and removes successful queue rows", async () => {
+    const key = "scheduled/delete-me.png";
+    await env.SUBMISSIONS.put(key, "image");
+    await env.DB.prepare(
+      "INSERT INTO image_deletion_queue (object_key, queued_at) VALUES (?, ?)",
+    ).bind(key, Date.now()).run();
+
+    await runScheduledCleanup();
+
+    expect(await env.SUBMISSIONS.get(key)).toBeNull();
+    expect(await queuedImageKeys(env.DB)).toEqual([]);
+  });
+
+  it("keeps a scheduled KV deletion failure queued and records another attempt", async () => {
+    const key = "scheduled/retry-me.png";
+    await env.DB.prepare(
+      "INSERT INTO image_deletion_queue (object_key, queued_at) VALUES (?, ?)",
+    ).bind(key, Date.now()).run();
+    const store = env.SUBMISSIONS as unknown as { delete: KVNamespace["delete"] };
+    const originalDelete = store.delete.bind(env.SUBMISSIONS);
+    store.delete = async () => { throw new Error("KV unavailable"); };
+
+    try {
+      await runScheduledCleanup();
+    } finally {
+      store.delete = originalDelete;
+    }
+
+    expect(await env.DB.prepare(
+      "SELECT attempts, last_error FROM image_deletion_queue WHERE object_key = ?",
+    ).bind(key).first()).toEqual({ attempts: 1, last_error: "KV_DELETE_FAILED" });
+  });
+
+  it("processes no more than 50 queued image deletions per scheduled run", async () => {
+    const now = Date.now();
+    await env.DB.batch(Array.from({ length: 51 }, (_, index) => env.DB.prepare(
+      "INSERT INTO image_deletion_queue (object_key, queued_at) VALUES (?, ?)",
+    ).bind(`scheduled/bounded-${String(index).padStart(2, "0")}.png`, now)));
+
+    await runScheduledCleanup();
+
+    expect(await queuedImageKeys(env.DB, 100)).toEqual(["scheduled/bounded-50.png"]);
+  });
+
+  it("lets a scheduled D1 queue failure reject its background work for platform retry", async () => {
+    const unavailableEnv = {
+      ...env,
+      DB: {
+        prepare() {
+          throw new Error("D1 unavailable");
+        },
+      },
+    } as unknown as Env;
+
+    await expect(runScheduledCleanup(unavailableEnv)).rejects.toThrow("D1 unavailable");
+  });
+
   it("returns a health response", async () => {
     const response = await api("/api/health");
 

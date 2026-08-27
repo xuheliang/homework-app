@@ -36,7 +36,7 @@ npx wrangler d1 create homework-app-db
 npx wrangler kv namespace create SUBMISSIONS
 ```
 
-将 D1 命令返回的真实 `database_id` 写入 `wrangler.jsonc`，再执行：
+将 D1 命令返回的真实 `database_id` 写入 `wrangler.jsonc` 的 `d1_databases[0].database_id`，并将 KV 命令返回的真实命名空间 ID 写入 `kv_namespaces[0].id`，再执行：
 
 ```bash
 npm run db:migrate:remote
@@ -45,6 +45,8 @@ npm run deploy
 ```
 
 `ADMIN_PASSWORD` 必须通过 Secret 交互输入，不要写入代码、`.dev.vars`、Git 提交或聊天截图。部署成功后，Wrangler 会输出一个 `https://...workers.dev` 地址，电脑和手机浏览器都访问同一个地址。
+
+D1 和 KV 的绑定 ID 都是环境专属的。为另一个账号、测试环境或新部署创建资源后，必须使用该环境新返回的 ID；不要复用仓库中已检入的生产绑定 ID。
 
 ## 日常使用
 
@@ -58,7 +60,7 @@ npm run deploy
 - 学生每次提交可选择 1–5 张图片。较大的手机照片会先在客户端压缩，以减少上传和存储占用。
 - 重新提交会整体替换该次提交的图片组，提交版本号只增加 1 次，不会按图片数量增加。
 - 已发布的作业对学生可见；撤回的作业对学生隐藏且可以恢复；归档的作业保留在教师历史记录中。
-- 只有归档作业可以被永久删除；删除时会清理相关提交记录和全部 KV 图片。
+- 只有归档作业可以被永久删除；业务记录会立即删除，相关 KV 图片键会写入持久队列，并每 15 分钟自动重试清理，直到成功。
 - 旧接口 `/api/submissions/:submissionId/image` 仍返回该提交的第一张图片；新接口为 `/api/submission-images/:imageId`。
 
 ## 安全与限制
@@ -67,7 +69,7 @@ npm run deploy
 - 学生是“姓名即账号”的低门槛模式，不是强认证：知道其他学生姓名的人也能以其身份登录。仅适用于相互信任的小班级；若用于成绩、敏感资料或更大范围，应增加学生密码或学校统一身份认证。
 - 允许 JPG、PNG、WebP、GIF。建议将每张图片控制在约 1 MiB；客户端会尝试压缩较大的手机照片。
 - 图片存储是私有的：仅该学生本人或教师可经 Worker 获取，KV 不提供可公开访问的图片 URL。
-- 删除学生或清空名单会同步删除其提交记录与 KV 图片，操作不可恢复。
+- 删除学生或清空名单会立即删除提交记录；相关 KV 图片键会进入持久清理队列并每 15 分钟重试，直至成功，操作不可恢复。
 - Workers KV 免费计划总存储为 1 GiB。长期保留大量历史图片时，应迁移到 R2 或付费对象存储，而不是依赖免费 KV 配额。
 - KV 是最终一致存储，新图片跨地区传播时可能短暂读取不到；遇到提示时稍后刷新即可。每次重新提交使用随机新键，不会读到同键旧版本。
 - 所有时间在数据库中以 UTC 毫秒保存，页面按 `Asia/Shanghai` 显示。
