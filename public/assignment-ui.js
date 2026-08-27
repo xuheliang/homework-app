@@ -13,11 +13,16 @@ const actionLabels = {
   delete: "永久删除",
 };
 
+export function stateLabel(status) {
+  return presentations[status]?.label ?? "未知状态";
+}
+
+export function actionsForStatus(status) {
+  return [...(presentations[status]?.actions ?? [])];
+}
+
 export function assignmentPresentation(status) {
-  const presentation = presentations[status];
-  return presentation
-    ? { label: presentation.label, actions: [...presentation.actions] }
-    : { label: "状态未知", actions: ["view"] };
+  return { label: stateLabel(status), actions: actionsForStatus(status) };
 }
 
 export function assignmentActionLabel(action) {
@@ -30,23 +35,82 @@ export function assignmentActionConfirmation(action, assignment = {}) {
   if (action === "archive") return "归档后任务会移入历史，学生将看不到它，确定归档吗？";
   if (action === "unarchive") {
     return assignment.archivedFromStatus === "published"
-      ? "取消归档后任务会重新对学生可见，确定恢复吗？"
-      : "取消归档后任务将恢复为已撤销，学生仍看不到它，确定恢复吗？";
+      ? "取消归档后任务会重新对学生可见，确定继续吗？"
+      : "取消归档后任务会恢复为已撤销状态，确定继续吗？";
   }
   return null;
 }
 
 export function deleteConfirmations() {
   return [
-    "确定永久删除这项已归档作业吗？",
-    "请再次确认：任务、提交记录和所有图片将被永久删除且无法恢复。",
+    "确定永久删除这项归档任务吗？",
+    "任务、提交记录和全部图片都会永久删除，无法恢复。请再次确认。",
   ];
 }
 
-export function shouldApplyAdminScopeResponse(request, current) {
-  return request.authEpoch === current.authEpoch
-    && request.loadEpoch === current.loadEpoch
-    && request.scope === current.scope
-    && current.activeRole === "admin"
-    && current.selectedScope === request.scope;
+export function createAdminScopeController(initialScope = "current") {
+  let scope = initialScope === "archived" ? "archived" : "current";
+  let generation = 0;
+  const makeTicket = () => ({
+    scope,
+    generation,
+    endpoint: scope === "archived" ? "/api/assignments?scope=archived" : "/api/assignments",
+  });
+  return {
+    get scope() {
+      return scope;
+    },
+    beginLoad() {
+      generation += 1;
+      return makeTicket();
+    },
+    select(nextScope) {
+      scope = nextScope === "archived" ? "archived" : "current";
+      generation += 1;
+      return makeTicket();
+    },
+    reset() {
+      scope = "current";
+      generation += 1;
+    },
+    current() {
+      return makeTicket();
+    },
+    isCurrent(ticket) {
+      return ticket?.scope === scope && ticket?.generation === generation;
+    },
+  };
+}
+
+export function assignmentActionRequest(assignmentId, action) {
+  const id = Number(assignmentId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const headers = { "content-type": "application/json" };
+  if (action === "delete") {
+    return {
+      path: `/api/admin/assignments/${id}`,
+      options: { method: "DELETE", headers, body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }) },
+    };
+  }
+  if (["withdraw", "publish", "archive", "unarchive"].includes(action)) {
+    return {
+      path: `/api/admin/assignments/${id}/state`,
+      options: { method: "PATCH", headers, body: JSON.stringify({ action }) },
+    };
+  }
+  return null;
+}
+
+export function createAssignmentActionLock() {
+  const lockedIds = new Set();
+  return {
+    acquire(id) {
+      if (lockedIds.has(id)) return false;
+      lockedIds.add(id);
+      return true;
+    },
+    release(id) {
+      lockedIds.delete(id);
+    },
+  };
 }

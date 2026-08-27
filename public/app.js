@@ -3,18 +3,21 @@ import { createAsyncLock, createGenerationGate, createSubmissionLock } from "./u
 import {
   assignmentActionConfirmation,
   assignmentActionLabel,
+  assignmentActionRequest,
   assignmentPresentation,
+  createAdminScopeController,
+  createAssignmentActionLock,
   deleteConfirmations,
-  shouldApplyAdminScopeResponse,
 } from "./assignment-ui.js";
 
-const state = { user: null, students: [], assignments: [], adminScope: "current" };
+const state = { user: null, students: [], assignments: [], adminLoading: false };
 const preparedImages = new WeakMap();
 const previewUrls = new WeakMap();
 const selectionVersions = new WeakMap();
 const authGeneration = createGenerationGate();
 const studentLoadGeneration = createGenerationGate();
-const adminLoadGeneration = createGenerationGate();
+const adminScopeController = createAdminScopeController();
+const assignmentActionLock = createAssignmentActionLock();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
 
@@ -117,8 +120,7 @@ function assignmentBadge(assignment) {
 function startAuthTransition() {
   const authEpoch = authGeneration.next();
   studentLoadGeneration.next();
-  adminLoadGeneration.next();
-  state.adminScope = "current";
+  adminScopeController.reset();
   cleanupLiveSubmissionForms();
   return authEpoch;
 }
@@ -167,31 +169,30 @@ async function showApp(user) {
 
 function updateAssignmentScopeControls() {
   $$(".assignment-scope-button").forEach((button) => {
-    const active = button.dataset.scope === state.adminScope;
+    const active = button.dataset.scope === adminScopeController.scope;
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
   });
 }
 
-function isAdminScopeResponseCurrent(authEpoch, loadEpoch, scope) {
-  return shouldApplyAdminScopeResponse({ authEpoch, loadEpoch, scope }, {
-    authEpoch: authGeneration.current(),
-    loadEpoch: adminLoadGeneration.current(),
-    scope: state.adminScope,
-    activeRole: state.user?.role,
-    selectedScope: state.adminScope,
-  });
+function isAdminScopeCurrent(authEpoch, scope) {
+  return authGeneration.isCurrent(authEpoch)
+    && state.user?.role === "admin"
+    && adminScopeController.scope === scope
+    && !$("#admin-view").hidden;
 }
 
-async function loadAdmin(authEpoch = authGeneration.current()) {
-  const scope = state.adminScope;
-  const loadEpoch = adminLoadGeneration.next();
-  const assignmentsPath = scope === "archived" ? "/api/assignments?scope=archived" : "/api/assignments";
+function isAdminScopeResponseCurrent(authEpoch, ticket) {
+  return isAdminScopeCurrent(authEpoch, ticket.scope) && adminScopeController.isCurrent(ticket);
+}
+
+async function loadAdmin(authEpoch = authGeneration.current(), ticket = adminScopeController.beginLoad()) {
   const [students, assignments] = await Promise.all([
     api("/api/admin/students"),
-    api(assignmentsPath),
+    api(ticket.endpoint),
   ]);
-  if (!isAdminScopeResponseCurrent(authEpoch, loadEpoch, scope)) return;
+  if (!isAdminScopeResponseCurrent(authEpoch, ticket)) return;
+  state.adminLoading = false;
   state.students = students.students;
   state.assignments = assignments.assignments;
   renderAdminSummary();
@@ -238,8 +239,12 @@ function renderStudentList() {
 
 function renderAdminAssignments() {
   const container = $("#admin-assignment-list");
+  if (state.adminLoading) {
+    container.innerHTML = '<div class="empty-note">正在整理这个文件夹…</div>';
+    return;
+  }
   if (state.assignments.length === 0) {
-    container.innerHTML = state.adminScope === "archived"
+    container.innerHTML = adminScopeController.scope === "archived"
       ? '<div class="empty-note">归档夹里还没有任务。</div>'
       : '<div class="empty-note">还没有作业，从上面布置第一项吧。</div>';
     return;
@@ -485,18 +490,10 @@ function currentAdminAssignment(id) {
   const assignmentId = Number(id);
   if (!Number.isInteger(assignmentId)) return undefined;
   const assignment = state.assignments.find((item) => item.id === assignmentId);
-  const belongsToScope = state.adminScope === "archived"
+  const belongsToScope = adminScopeController.scope === "archived"
     ? assignment?.status === "archived"
     : assignment?.status === "published" || assignment?.status === "withdrawn";
   return belongsToScope ? assignment : undefined;
-}
-
-function isAdminActionCurrent(authEpoch, scope, loadEpoch) {
-  return authGeneration.isCurrent(authEpoch)
-    && state.user?.role === "admin"
-    && state.adminScope === scope
-    && adminLoadGeneration.isCurrent(loadEpoch)
-    && !$("#admin-view").hidden;
 }
 
 async function handleAssignmentAction(button) {
@@ -508,54 +505,35 @@ async function handleAssignmentAction(button) {
   if (!assignmentPresentation(assignment.status).actions.includes(action)) {
     return toast("这项任务当前不能执行该操作，请刷新后重试", true);
   }
-  if (action === "delete") return deleteArchivedAssignment(button, assignment);
-  const confirmation = assignmentActionConfirmation(action, assignment);
-  if (!confirmation) return toast("未知的任务操作", true);
-  if (!confirm(confirmation)) return;
-
-  const authEpoch = authGeneration.current();
-  const scope = state.adminScope;
-  const loadEpoch = adminLoadGeneration.current();
-  button.dataset.busy = "true";
-  setBusy(button, true);
-  try {
-    await api(`/api/admin/assignments/${assignment.id}/state`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    if (!isAdminActionCurrent(authEpoch, scope, loadEpoch)) return;
-    toast(`${assignmentActionLabel(action)}成功`);
-    await loadAdmin(authEpoch);
-  } catch (error) {
-    if (isAdminActionCurrent(authEpoch, scope, loadEpoch)) toast(error.message, true);
-  } finally {
-    if (isAdminActionCurrent(authEpoch, scope, loadEpoch) && button.isConnected) setBusy(button, false);
-    button.dataset.busy = "";
+  if (action === "delete") {
+    const [firstPrompt, secondPrompt] = deleteConfirmations();
+    if (!confirm(firstPrompt) || !confirm(secondPrompt)) return;
+  } else {
+    const confirmation = assignmentActionConfirmation(action, assignment);
+    if (!confirmation) return toast("未知的任务操作", true);
+    if (!confirm(confirmation)) return;
   }
-}
+  if (!assignmentActionLock.acquire(assignment.id)) return;
+  const request = assignmentActionRequest(assignment.id, action);
+  if (!request) {
+    assignmentActionLock.release(assignment.id);
+    return toast("未知的任务操作", true);
+  }
 
-async function deleteArchivedAssignment(button, assignment) {
-  const [firstPrompt, secondPrompt] = deleteConfirmations();
-  if (!confirm(firstPrompt) || !confirm(secondPrompt)) return;
   const authEpoch = authGeneration.current();
-  const scope = state.adminScope;
-  const loadEpoch = adminLoadGeneration.current();
+  const ticket = adminScopeController.current();
   button.dataset.busy = "true";
   setBusy(button, true);
   try {
-    await api(`/api/admin/assignments/${assignment.id}`, {
-      method: "DELETE",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
-    });
-    if (!isAdminActionCurrent(authEpoch, scope, loadEpoch)) return;
-    toast("已永久删除归档任务");
+    await api(request.path, request.options);
+    if (!isAdminScopeResponseCurrent(authEpoch, ticket)) return;
+    toast(action === "delete" ? "已永久删除归档任务" : `${assignmentActionLabel(action)}成功`);
     await loadAdmin(authEpoch);
   } catch (error) {
-    if (isAdminActionCurrent(authEpoch, scope, loadEpoch)) toast(error.message, true);
+    if (isAdminScopeCurrent(authEpoch, ticket.scope)) toast(error.message, true);
   } finally {
-    if (isAdminActionCurrent(authEpoch, scope, loadEpoch) && button.isConnected) setBusy(button, false);
+    assignmentActionLock.release(assignment.id);
+    if (isAdminScopeCurrent(authEpoch, ticket.scope) && button.isConnected) setBusy(button, false);
     button.dataset.busy = "";
   }
 }
@@ -584,14 +562,13 @@ async function openStatus(id) {
   const assignment = currentAdminAssignment(id);
   if (!assignment) return toast("这项任务已不在当前列表中，请刷新后重试", true);
   const authEpoch = authGeneration.current();
-  const scope = state.adminScope;
-  const loadEpoch = adminLoadGeneration.current();
+  const ticket = adminScopeController.current();
   const dialog = $("#status-dialog");
   $("#dialog-content").innerHTML = '<div class="empty-note">正在核对提交情况…</div>';
   dialog.showModal();
   try {
     const result = await api(`/api/admin/assignments/${assignment.id}/status`);
-    if (!isAdminActionCurrent(authEpoch, scope, loadEpoch) || !dialog.open) return;
+    if (!isAdminScopeResponseCurrent(authEpoch, ticket) || !dialog.open) return;
     $("#dialog-title").textContent = result.assignment.content;
     $("#dialog-content").innerHTML = `
       <div class="dialog-summary">
@@ -608,7 +585,7 @@ async function openStatus(id) {
       </div>
     `;
   } catch (error) {
-    if (isAdminActionCurrent(authEpoch, scope, loadEpoch) && dialog.open) {
+    if (isAdminScopeResponseCurrent(authEpoch, ticket) && dialog.open) {
       $("#dialog-content").innerHTML = `<div class="empty-note">${escapeHtml(error.message)}</div>`;
     }
   }
@@ -622,8 +599,7 @@ async function saveDueTime(button) {
   const input = $(".due-edit", button.parentElement);
   if (!input.value) return toast("请选择完成时间", true);
   const authEpoch = authGeneration.current();
-  const scope = state.adminScope;
-  const loadEpoch = adminLoadGeneration.current();
+  const ticket = adminScopeController.current();
   setBusy(button, true);
   try {
     await api(`/api/admin/assignments/${assignment.id}`, {
@@ -631,13 +607,13 @@ async function saveDueTime(button) {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ dueAt: new Date(input.value).toISOString() }),
     });
-    if (!isAdminActionCurrent(authEpoch, scope, loadEpoch)) return;
+    if (!isAdminScopeResponseCurrent(authEpoch, ticket)) return;
     toast("完成时间已更新，迟交状态已重新计算");
     await loadAdmin(authEpoch);
   } catch (error) {
-    if (isAdminActionCurrent(authEpoch, scope, loadEpoch)) toast(error.message, true);
+    if (isAdminScopeCurrent(authEpoch, ticket.scope)) toast(error.message, true);
   } finally {
-    if (isAdminActionCurrent(authEpoch, scope, loadEpoch) && button.isConnected) setBusy(button, false);
+    if (isAdminScopeCurrent(authEpoch, ticket.scope) && button.isConnected) setBusy(button, false);
   }
 }
 
@@ -708,13 +684,19 @@ $$(".assignment-scope-button").forEach((button) => {
   button.addEventListener("click", async () => {
     const scope = button.dataset.scope;
     if (scope !== "current" && scope !== "archived") return;
-    if (state.adminScope === scope) return;
-    state.adminScope = scope;
+    if (adminScopeController.scope === scope) return;
+    const ticket = adminScopeController.select(scope);
     updateAssignmentScopeControls();
+    state.adminLoading = true;
+    renderAdminAssignments();
     try {
-      await loadAdmin(authGeneration.current());
+      await loadAdmin(authGeneration.current(), ticket);
     } catch (error) {
-      if (state.user?.role === "admin" && state.adminScope === scope) toast(error.message, true);
+      if (isAdminScopeResponseCurrent(authGeneration.current(), ticket)) {
+        state.adminLoading = false;
+        renderAdminAssignments();
+        toast(error.message, true);
+      }
     }
   });
 });
@@ -795,12 +777,12 @@ $("#toggle-all-students").addEventListener("click", () => {
 
 $("#refresh-admin").addEventListener("click", async () => {
   const authEpoch = authGeneration.current();
-  const scope = state.adminScope;
+  const ticket = adminScopeController.beginLoad();
   try {
-    await loadAdmin(authEpoch);
-    if (authGeneration.isCurrent(authEpoch) && state.user?.role === "admin" && state.adminScope === scope) toast("已刷新");
+    await loadAdmin(authEpoch, ticket);
+    if (isAdminScopeResponseCurrent(authEpoch, ticket)) toast("已刷新");
   } catch (error) {
-    if (authGeneration.isCurrent(authEpoch) && state.user?.role === "admin" && state.adminScope === scope) toast(error.message, true);
+    if (isAdminScopeResponseCurrent(authEpoch, ticket)) toast(error.message, true);
   }
 });
 

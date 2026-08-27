@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
-import {
-  assignmentActionConfirmation,
-  assignmentActionLabel,
-  assignmentPresentation,
-  deleteConfirmations,
-  shouldApplyAdminScopeResponse,
-} from "../public/assignment-ui.js";
+import * as assignmentUi from "../public/assignment-ui.js";
 import appSource from "../public/app.js?raw";
 import indexSource from "../public/index.html?raw";
+
+const {
+  assignmentActionConfirmation,
+  assignmentActionLabel,
+  assignmentActionRequest,
+  assignmentPresentation,
+  actionsForStatus,
+  createAdminScopeController,
+  createAssignmentActionLock,
+  deleteConfirmations,
+  stateLabel,
+} = assignmentUi;
 
 describe("assignment lifecycle presentation", () => {
   it.each([
@@ -19,8 +25,12 @@ describe("assignment lifecycle presentation", () => {
   });
 
   it("fails closed for an unknown status", () => {
-    expect(assignmentPresentation("draft")).toEqual({ label: "状态未知", actions: ["view"] });
-    expect(assignmentPresentation(null)).toEqual({ label: "状态未知", actions: ["view"] });
+    expect(stateLabel).toBeTypeOf("function");
+    expect(actionsForStatus).toBeTypeOf("function");
+    expect(stateLabel("draft")).toBe("未知状态");
+    expect(actionsForStatus("draft")).toEqual([]);
+    expect(assignmentPresentation("draft")).toEqual({ label: "未知状态", actions: [] });
+    expect(assignmentPresentation(null)).toEqual({ label: "未知状态", actions: [] });
   });
 
   it("names all teacher actions", () => {
@@ -43,9 +53,9 @@ describe("assignment lifecycle confirmations", () => {
 
   it("explains whether unarchiving republishes or restores withdrawal", () => {
     expect(assignmentActionConfirmation("unarchive", { archivedFromStatus: "published" }))
-      .toContain("重新对学生可见");
+      .toBe("取消归档后任务会重新对学生可见，确定继续吗？");
     expect(assignmentActionConfirmation("unarchive", { archivedFromStatus: "withdrawn" }))
-      .toContain("恢复为已撤销");
+      .toBe("取消归档后任务会恢复为已撤销状态，确定继续吗？");
     expect(assignmentActionConfirmation("unknown")).toBeNull();
   });
 
@@ -53,24 +63,69 @@ describe("assignment lifecycle confirmations", () => {
     const prompts = deleteConfirmations();
     expect(prompts).toHaveLength(2);
     expect(prompts[0]).not.toBe(prompts[1]);
-    expect(prompts[1]).toContain("任务、提交记录和所有图片将被永久删除且无法恢复");
+    expect(prompts).toEqual([
+      "确定永久删除这项归档任务吗？",
+      "任务、提交记录和全部图片都会永久删除，无法恢复。请再次确认。",
+    ]);
   });
 });
 
-describe("admin scope response guard", () => {
-  it("only allows the latest matching session, load, and scope response", () => {
-    expect(shouldApplyAdminScopeResponse({ authEpoch: 2, loadEpoch: 7, scope: "archived" }, {
-      authEpoch: 2, loadEpoch: 7, scope: "archived", activeRole: "admin", selectedScope: "archived",
-    })).toBe(true);
-    expect(shouldApplyAdminScopeResponse({ authEpoch: 1, loadEpoch: 7, scope: "archived" }, {
-      authEpoch: 2, loadEpoch: 7, scope: "archived", activeRole: "admin", selectedScope: "archived",
-    })).toBe(false);
-    expect(shouldApplyAdminScopeResponse({ authEpoch: 2, loadEpoch: 6, scope: "archived" }, {
-      authEpoch: 2, loadEpoch: 7, scope: "archived", activeRole: "admin", selectedScope: "archived",
-    })).toBe(false);
-    expect(shouldApplyAdminScopeResponse({ authEpoch: 2, loadEpoch: 7, scope: "current" }, {
-      authEpoch: 2, loadEpoch: 7, scope: "archived", activeRole: "admin", selectedScope: "archived",
-    })).toBe(false);
+describe("admin scope controller", () => {
+  it("uses the correct endpoint and rejects an older rapid-switch ticket", () => {
+    expect(createAdminScopeController).toBeTypeOf("function");
+    const controller = createAdminScopeController();
+    const current = controller.beginLoad();
+    const archived = controller.select("archived");
+
+    expect(current.endpoint).toBe("/api/assignments");
+    expect(archived.endpoint).toBe("/api/assignments?scope=archived");
+    expect(controller.scope).toBe("archived");
+    expect(controller.isCurrent(current)).toBe(false);
+    expect(controller.isCurrent(archived)).toBe(true);
+  });
+
+  it("resets to current and invalidates old tickets", () => {
+    const controller = createAdminScopeController("archived");
+    const archived = controller.beginLoad();
+    controller.reset();
+
+    expect(controller.scope).toBe("current");
+    expect(controller.isCurrent(archived)).toBe(false);
+  });
+});
+
+describe("assignment action requests", () => {
+  it("builds the lifecycle PATCH request actually sent by the UI", () => {
+    expect(assignmentActionRequest).toBeTypeOf("function");
+    expect(assignmentActionRequest(41, "withdraw")).toEqual({
+      path: "/api/admin/assignments/41/state",
+      options: {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "withdraw" }),
+      },
+    });
+  });
+
+  it("builds the exact guarded permanent-delete request", () => {
+    expect(assignmentActionRequest(41, "delete")).toEqual({
+      path: "/api/admin/assignments/41",
+      options: {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+      },
+    });
+    expect(assignmentActionRequest(41, "unknown")).toBeNull();
+  });
+
+  it("locks duplicate lifecycle requests for the same assignment", () => {
+    expect(createAssignmentActionLock).toBeTypeOf("function");
+    const lock = createAssignmentActionLock();
+    expect(lock.acquire(41)).toBe(true);
+    expect(lock.acquire(41)).toBe(false);
+    lock.release(41);
+    expect(lock.acquire(41)).toBe(true);
   });
 });
 
@@ -80,14 +135,14 @@ describe("teacher assignment integration", () => {
     expect(indexSource).toContain('role="group" aria-label="任务范围"');
     expect(indexSource).toContain('data-scope="current"');
     expect(indexSource).toContain('data-scope="archived"');
-    expect(appSource).toContain('"/api/assignments?scope=archived"');
-    expect(appSource).toContain("shouldApplyAdminScopeResponse");
+    expect(appSource).toContain("createAdminScopeController");
+    expect(appSource).toContain("adminScopeController");
   });
 
   it("renders policy-backed actions and confirms the exact permanent-delete payload", () => {
     expect(appSource).toContain("assignmentPresentation(assignment.status)");
     expect(appSource).toContain('data-action="${action}"');
-    expect(appSource).toContain('JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" })');
+    expect(appSource).toContain("assignmentActionRequest");
     expect(appSource).toContain("deleteConfirmations()");
     expect(appSource).toContain("assignment.status === \"archived\" ? \"\"");
   });
@@ -98,5 +153,11 @@ describe("teacher assignment integration", () => {
     expect(appSource).toContain('target="_blank" rel="noopener"');
     expect(appSource).toContain("第 ${position} 张提交图片");
     expect(appSource).toContain("safeImageUrl(image.url)");
+  });
+
+  it("wires the status dialog through the existing modal controls", () => {
+    expect(indexSource).toContain('id="status-dialog"');
+    expect(indexSource).toContain('id="dialog-content"');
+    expect(appSource).toContain('const dialog = $("#status-dialog")');
   });
 });
