@@ -25,6 +25,7 @@ const adminAssignmentScopeState = createAdminAssignmentScopeState();
 let adminMutationCoordinator = createAdminMutationCoordinator();
 let assignmentActionLock = createAssignmentActionLock();
 const adminControlTokens = createControlOperationTokens();
+const loginControlTokens = createControlOperationTokens();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
 
@@ -76,10 +77,11 @@ function setBusy(button, busy) {
   if (!button) return;
   button.disabled = busy;
   if (busy) {
-    button.dataset.label = button.innerHTML;
+    if (!button.dataset.label) button.dataset.label = button.innerHTML;
     button.textContent = "处理中…";
   } else if (button.dataset.label) {
     button.innerHTML = button.dataset.label;
+    delete button.dataset.label;
   }
 }
 
@@ -149,7 +151,15 @@ function showLogin() {
   $("#student-view").hidden = true;
   $("#login-form").hidden = false;
   $("#logout-pending").hidden = true;
+  resetLoginControl();
   $("#login-name").focus();
+}
+
+function resetLoginControl() {
+  const button = $('#login-form button[type="submit"]');
+  loginControlTokens.reset([button]);
+  setBusy(button, false);
+  button.disabled = false;
 }
 
 function showLogoutPending() {
@@ -457,13 +467,20 @@ function renderSubmissionGallery(submission) {
   `;
 }
 
-function cleanupSubmissionForm(form) {
+function resetPreparedSubmission(form) {
   selectionVersions.set(form, (selectionVersions.get(form) ?? 0) + 1);
   submissionLock.release(form);
   const urls = previewUrls.get(form) ?? [];
   urls.forEach((url) => URL.revokeObjectURL(url));
   previewUrls.delete(form);
   preparedImages.delete(form);
+  const previewGrid = $(".upload-preview-grid", form);
+  if (previewGrid) previewGrid.replaceChildren();
+  return selectionVersions.get(form);
+}
+
+function cleanupSubmissionForm(form) {
+  resetPreparedSubmission(form);
   const input = $("input[type=file]", form);
   if (input) {
     input.value = "";
@@ -471,8 +488,6 @@ function cleanupSubmissionForm(form) {
   }
   form.dataset.submitting = "";
   $$("button[type=submit]", form).forEach((control) => setBusy(control, false));
-  const previewGrid = $(".upload-preview-grid", form);
-  if (previewGrid) previewGrid.replaceChildren();
 }
 
 function cleanupSubmissionForms(root) {
@@ -503,15 +518,14 @@ function renderPreparedPreviews(form, files) {
 async function handleImageSelection(form) {
   if (form.dataset.submitting === "true") return;
   const input = $("input[type=file]", form);
-  cleanupSubmissionForm(form);
-  const version = (selectionVersions.get(form) ?? 0) + 1;
-  selectionVersions.set(form, version);
+  const selectedFiles = Array.from(input.files ?? []);
+  const version = resetPreparedSubmission(form);
 
   let files;
   try {
-    files = validateImageFiles(input.files);
+    files = validateImageFiles(selectedFiles);
   } catch (error) {
-    input.value = "";
+    cleanupSubmissionForm(form);
     setUploadProgress(form, error.message);
     toast(error.message, true);
     return;
@@ -529,7 +543,6 @@ async function handleImageSelection(form) {
     setUploadProgress(form, `已准备 ${compressed.length} 张图片`);
   } catch (error) {
     if (selectionVersions.get(form) !== version) return;
-    input.value = "";
     cleanupSubmissionForm(form);
     setUploadProgress(form, error.message || "图片处理失败，请重新选择");
     toast(error.message || "图片处理失败，请重新选择", true);
@@ -747,6 +760,7 @@ $("#login-form").addEventListener("submit", async (event) => {
   const loginForm = event.currentTarget;
   const button = $("button[type=submit]", loginForm);
   const form = new FormData(loginForm);
+  const loginControlToken = loginControlTokens.begin(button);
   const loginEpoch = startAuthTransition();
   setBusy(button, true);
   try {
@@ -762,7 +776,10 @@ $("#login-form").addEventListener("submit", async (event) => {
   } catch (error) {
     if (authGeneration.isCurrent(loginEpoch)) toast(error.message, true);
   } finally {
-    if (authGeneration.isCurrent(loginEpoch)) setBusy(button, false);
+    if (loginControlTokens.isCurrent(button, loginControlToken)) {
+      setBusy(button, false);
+      loginControlTokens.clear(button, loginControlToken);
+    }
   }
 });
 

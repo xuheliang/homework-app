@@ -24,6 +24,7 @@ export default defineConfig(async () => {
     ],
     test: {
       include: ["test/**/*.test.{ts,js}"],
+      exclude: ["test/**/*.dom.test.js"],
       setupFiles: ["./test/apply-migrations.ts"],
     },
   };
