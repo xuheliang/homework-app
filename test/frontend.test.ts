@@ -47,6 +47,14 @@ describe("submission form handling", () => {
     expect(appSource).toContain("cleanupSubmissionForm");
   });
 
+  it("invalidates student rendering on auth transitions and locks uploads", () => {
+    expect(appSource).toContain("authGeneration");
+    expect(appSource).toContain("cleanupLiveSubmissionForms");
+    expect(appSource).toContain("form.dataset.submitting");
+    expect(appSource).toContain("input.disabled = locked");
+    expect(appSource).toContain("isStudentSessionCurrent");
+  });
+
   it("confirms an existing submission before replacing the whole image set", () => {
     expect(appSource).toContain("本次图片会整体替换上一次提交，确定继续吗？");
     expect(appSource).toContain("整体重新提交");

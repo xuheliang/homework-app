@@ -1,9 +1,13 @@
 import { compressImage, formatBytes, validateImageFiles } from "./image-tools.js";
+import { createGenerationGate, createSubmissionLock } from "./ui-state.js";
 
 const state = { user: null, students: [], assignments: [] };
 const preparedImages = new WeakMap();
 const previewUrls = new WeakMap();
 const selectionVersions = new WeakMap();
+const authGeneration = createGenerationGate();
+const studentLoadGeneration = createGenerationGate();
+const submissionLock = createSubmissionLock();
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -90,7 +94,15 @@ function assignmentBadge(assignment) {
     : '<span class="badge pending">待提交</span>';
 }
 
+function startAuthTransition() {
+  const authEpoch = authGeneration.next();
+  studentLoadGeneration.next();
+  cleanupLiveSubmissionForms();
+  return authEpoch;
+}
+
 function showLogin() {
+  startAuthTransition();
   state.user = null;
   $("#login-view").hidden = false;
   $("#app-view").hidden = true;
@@ -100,6 +112,7 @@ function showLogin() {
 }
 
 async function showApp(user) {
+  const authEpoch = startAuthTransition();
   state.user = user;
   $("#login-view").hidden = true;
   $("#app-view").hidden = false;
@@ -112,7 +125,7 @@ async function showApp(user) {
     $("#admin-view").hidden = true;
     $("#student-view").hidden = false;
     $("#student-greeting").textContent = user.name;
-    await loadStudentAssignments();
+    await loadStudentAssignments(authEpoch);
   }
 }
 
@@ -194,8 +207,26 @@ function renderAdminAssignments() {
   $$(".save-due", container).forEach((button) => button.addEventListener("click", () => saveDueTime(button)));
 }
 
-async function loadStudentAssignments() {
-  const result = await api("/api/assignments");
+function isStudentSessionCurrent(authEpoch) {
+  return authGeneration.isCurrent(authEpoch)
+    && state.user?.role === "student"
+    && !$("#student-view").hidden;
+}
+
+async function loadStudentAssignments(authEpoch = authGeneration.current()) {
+  const loadEpoch = studentLoadGeneration.next();
+  let result;
+  try {
+    result = await api("/api/assignments");
+  } catch (error) {
+    if (isStudentSessionCurrent(authEpoch) && studentLoadGeneration.isCurrent(loadEpoch)) {
+      cleanupLiveSubmissionForms();
+      $("#student-assignment-list").innerHTML = `<div class="empty-note">${escapeHtml(error.message)}</div>`;
+      toast(error.message, true);
+    }
+    return;
+  }
+  if (!isStudentSessionCurrent(authEpoch) || !studentLoadGeneration.isCurrent(loadEpoch)) return;
   state.assignments = result.assignments;
   const container = $("#student-assignment-list");
   cleanupSubmissionForms(container);
@@ -254,16 +285,28 @@ function renderSubmissionGallery(submission) {
 
 function cleanupSubmissionForm(form) {
   selectionVersions.set(form, (selectionVersions.get(form) ?? 0) + 1);
+  submissionLock.release(form);
   const urls = previewUrls.get(form) ?? [];
   urls.forEach((url) => URL.revokeObjectURL(url));
   previewUrls.delete(form);
   preparedImages.delete(form);
+  const input = $("input[type=file]", form);
+  if (input) {
+    input.value = "";
+    input.disabled = false;
+  }
+  form.dataset.submitting = "";
+  $$("button[type=submit]", form).forEach((control) => setBusy(control, false));
   const previewGrid = $(".upload-preview-grid", form);
   if (previewGrid) previewGrid.replaceChildren();
 }
 
 function cleanupSubmissionForms(root) {
   $$(".submission-form", root).forEach(cleanupSubmissionForm);
+}
+
+function cleanupLiveSubmissionForms() {
+  cleanupSubmissionForms($("#student-assignment-list"));
 }
 
 function setUploadProgress(form, message) {
@@ -284,6 +327,7 @@ function renderPreparedPreviews(form, files) {
 }
 
 async function handleImageSelection(form) {
+  if (form.dataset.submitting === "true") return;
   const input = $("input[type=file]", form);
   cleanupSubmissionForm(form);
   const version = (selectionVersions.get(form) ?? 0) + 1;
@@ -322,24 +366,42 @@ async function submitHomework(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = $("button[type=submit]", form);
+  if (!submissionLock.acquire(form)) return;
+  const authEpoch = authGeneration.current();
   const files = preparedImages.get(form);
-  if (!files || files.length < 1 || files.length > 5) return toast("请先准备 1 至 5 张图片", true);
-  if (form.dataset.hasSubmission === "true" && !confirm("本次图片会整体替换上一次提交，确定继续吗？")) return;
+  if (!files || files.length < 1 || files.length > 5) {
+    submissionLock.release(form);
+    return toast("请先准备 1 至 5 张图片", true);
+  }
+  if (form.dataset.hasSubmission === "true" && !confirm("本次图片会整体替换上一次提交，确定继续吗？")) {
+    submissionLock.release(form);
+    return;
+  }
   const data = new FormData();
   for (const file of files) data.append("images", file);
-  setBusy(button, true);
+  setSubmissionLocked(form, true);
   setUploadProgress(form, "正在上传…");
   try {
     const result = await api(`/api/assignments/${form.dataset.id}/submission`, { method: "POST", body: data });
+    if (!isStudentSessionCurrent(authEpoch)) return;
     cleanupSubmissionForm(form);
     toast(result.submission.isLate ? "已补交，老师可以看到啦" : "提交成功");
-    await loadStudentAssignments();
+    await loadStudentAssignments(authEpoch);
   } catch (error) {
+    if (!isStudentSessionCurrent(authEpoch)) return;
     setUploadProgress(form, `上传失败：${error.message}`);
     toast(error.message, true);
   } finally {
-    setBusy(button, false);
+    submissionLock.release(form);
+    if (isStudentSessionCurrent(authEpoch) && form.isConnected) setSubmissionLocked(form, false);
   }
+}
+
+function setSubmissionLocked(form, locked) {
+  form.dataset.submitting = locked ? "true" : "";
+  const input = $("input[type=file]", form);
+  if (input) input.disabled = locked;
+  $$("button[type=submit]", form).forEach((control) => setBusy(control, locked));
 }
 
 async function openStatus(id) {
@@ -410,6 +472,7 @@ $("#login-form").addEventListener("submit", async (event) => {
   const loginForm = event.currentTarget;
   const button = $("button[type=submit]", loginForm);
   const form = new FormData(loginForm);
+  const loginEpoch = startAuthTransition();
   setBusy(button, true);
   try {
     const result = await api("/api/login", {
@@ -417,19 +480,20 @@ $("#login-form").addEventListener("submit", async (event) => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: form.get("name"), password: form.get("password") }),
     });
+    if (!authGeneration.isCurrent(loginEpoch)) return;
     loginForm.reset();
     $("#password-group").hidden = true;
     await showApp(result.user);
   } catch (error) {
-    toast(error.message, true);
+    if (authGeneration.isCurrent(loginEpoch)) toast(error.message, true);
   } finally {
-    setBusy(button, false);
+    if (authGeneration.isCurrent(loginEpoch)) setBusy(button, false);
   }
 });
 
 $("#logout-button").addEventListener("click", async () => {
-  try { await api("/api/logout", { method: "POST" }); } catch { /* session is already unusable */ }
   showLogin();
+  try { await api("/api/logout", { method: "POST" }); } catch { /* session is already unusable */ }
 });
 
 $$(".tab-button").forEach((button) => {
@@ -526,11 +590,12 @@ $("#status-dialog").addEventListener("click", (event) => {
 $("#assignment-due").value = defaultDueTime();
 
 (async function boot() {
+  const bootEpoch = authGeneration.current();
   try {
     const result = await api("/api/me");
-    await showApp(result.user);
+    if (authGeneration.isCurrent(bootEpoch)) await showApp(result.user);
   } catch {
-    showLogin();
+    if (authGeneration.isCurrent(bootEpoch)) showLogin();
   } finally {
     $("#loading").hidden = true;
   }
