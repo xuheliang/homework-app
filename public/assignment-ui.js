@@ -86,6 +86,32 @@ export function shouldApplyAdminActionEffect(controller, ticket) {
   return controller?.isCurrent(ticket) === true;
 }
 
+export async function runTicketedAdminMutation({ controller, ticket, mutate, finalize, reload }) {
+  let mutationError;
+  try {
+    await mutate();
+  } catch (error) {
+    mutationError = error;
+  }
+
+  const mutationCurrent = shouldApplyAdminActionEffect(controller, ticket);
+  finalize({ current: mutationCurrent });
+  if (!mutationCurrent) return { kind: "stale" };
+  if (mutationError) return { kind: "mutation_error", error: mutationError };
+
+  const reloadTicket = controller.beginLoad();
+  try {
+    await reload(reloadTicket);
+  } catch (error) {
+    return shouldApplyAdminActionEffect(controller, reloadTicket)
+      ? { kind: "reload_error", error, ticket: reloadTicket }
+      : { kind: "stale" };
+  }
+  return shouldApplyAdminActionEffect(controller, reloadTicket)
+    ? { kind: "success", ticket: reloadTicket }
+    : { kind: "stale" };
+}
+
 export function assignmentActionRequest(assignmentId, action) {
   const id = Number(assignmentId);
   if (!Number.isInteger(id) || id <= 0) return null;

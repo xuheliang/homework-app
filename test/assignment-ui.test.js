@@ -12,6 +12,7 @@ const {
   createAdminScopeController,
   createAssignmentActionLock,
   deleteConfirmations,
+  runTicketedAdminMutation,
   shouldApplyAdminActionEffect,
   stateLabel,
 } = assignmentUi;
@@ -137,6 +138,52 @@ describe("assignment action requests", () => {
     expect(lock.acquire(41)).toBe(false);
     lock.release(41);
     expect(lock.acquire(41)).toBe(true);
+  });
+
+  it("settles a successful mutation before surfacing a current reload error", async () => {
+    expect(runTicketedAdminMutation).toBeTypeOf("function");
+    const controller = createAdminScopeController();
+    const actionTicket = controller.beginLoad();
+    const control = { busy: true, locked: true };
+    const reloadError = new Error("刷新失败");
+
+    const result = await runTicketedAdminMutation({
+      controller,
+      ticket: actionTicket,
+      mutate: async () => undefined,
+      finalize: ({ current }) => {
+        if (current) control.busy = false;
+        control.locked = false;
+      },
+      reload: async (reloadTicket) => {
+        expect(controller.isCurrent(reloadTicket)).toBe(true);
+        throw reloadError;
+      },
+    });
+
+    expect(control).toEqual({ busy: false, locked: false });
+    expect(result).toMatchObject({ kind: "reload_error", error: reloadError });
+  });
+
+  it("restores a current control after a normal mutation failure", async () => {
+    const controller = createAdminScopeController();
+    const actionTicket = controller.beginLoad();
+    const control = { busy: true, locked: true };
+    const mutationError = new Error("操作失败");
+
+    const result = await runTicketedAdminMutation({
+      controller,
+      ticket: actionTicket,
+      mutate: async () => { throw mutationError; },
+      finalize: ({ current }) => {
+        if (current) control.busy = false;
+        control.locked = false;
+      },
+      reload: async () => undefined,
+    });
+
+    expect(control).toEqual({ busy: false, locked: false });
+    expect(result).toEqual({ kind: "mutation_error", error: mutationError });
   });
 });
 

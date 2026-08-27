@@ -8,6 +8,7 @@ import {
   createAdminScopeController,
   createAssignmentActionLock,
   deleteConfirmations,
+  runTicketedAdminMutation,
   shouldApplyAdminActionEffect,
 } from "./assignment-ui.js";
 
@@ -526,19 +527,25 @@ async function handleAssignmentAction(button) {
   const ticket = adminScopeController.current();
   button.dataset.busy = "true";
   setBusy(button, true);
-  try {
-    await api(request.path, request.options);
-    if (!isAdminScopeResponseCurrent(authEpoch, ticket)) return;
+  const outcome = await runTicketedAdminMutation({
+    controller: adminScopeController,
+    ticket,
+    mutate: () => api(request.path, request.options),
+    finalize: ({ current }) => {
+      assignmentActionLock.release(assignment.id);
+      if (current && isAdminScopeResponseCurrent(authEpoch, ticket) && button.isConnected) {
+        setBusy(button, false);
+        button.dataset.busy = "";
+      }
+    },
+    reload: (reloadTicket) => loadAdmin(authEpoch, reloadTicket),
+  });
+  if (outcome.kind === "mutation_error" && isAdminScopeResponseCurrent(authEpoch, ticket)) {
+    toast(outcome.error.message, true);
+  } else if (outcome.kind === "reload_error" && isAdminScopeResponseCurrent(authEpoch, outcome.ticket)) {
+    toast(`操作已完成，但刷新失败：${outcome.error.message}`, true);
+  } else if (outcome.kind === "success" && isAdminScopeResponseCurrent(authEpoch, outcome.ticket)) {
     toast(action === "delete" ? "已永久删除归档任务" : `${assignmentActionLabel(action)}成功`);
-    await loadAdmin(authEpoch);
-  } catch (error) {
-    if (isAdminScopeResponseCurrent(authEpoch, ticket)) toast(error.message, true);
-  } finally {
-    assignmentActionLock.release(assignment.id);
-    if (isAdminScopeResponseCurrent(authEpoch, ticket) && button.isConnected) {
-      setBusy(button, false);
-      button.dataset.busy = "";
-    }
   }
 }
 
@@ -605,19 +612,25 @@ async function saveDueTime(button) {
   const authEpoch = authGeneration.current();
   const ticket = adminScopeController.current();
   setBusy(button, true);
-  try {
-    await api(`/api/admin/assignments/${assignment.id}`, {
+  const outcome = await runTicketedAdminMutation({
+    controller: adminScopeController,
+    ticket,
+    mutate: () => api(`/api/admin/assignments/${assignment.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ dueAt: new Date(input.value).toISOString() }),
-    });
-    if (!isAdminScopeResponseCurrent(authEpoch, ticket)) return;
+    }),
+    finalize: ({ current }) => {
+      if (current && isAdminScopeResponseCurrent(authEpoch, ticket) && button.isConnected) setBusy(button, false);
+    },
+    reload: (reloadTicket) => loadAdmin(authEpoch, reloadTicket),
+  });
+  if (outcome.kind === "mutation_error" && isAdminScopeResponseCurrent(authEpoch, ticket)) {
+    toast(outcome.error.message, true);
+  } else if (outcome.kind === "reload_error" && isAdminScopeResponseCurrent(authEpoch, outcome.ticket)) {
+    toast(`完成时间已更新，但刷新失败：${outcome.error.message}`, true);
+  } else if (outcome.kind === "success" && isAdminScopeResponseCurrent(authEpoch, outcome.ticket)) {
     toast("完成时间已更新，迟交状态已重新计算");
-    await loadAdmin(authEpoch);
-  } catch (error) {
-    if (isAdminScopeResponseCurrent(authEpoch, ticket)) toast(error.message, true);
-  } finally {
-    if (isAdminScopeResponseCurrent(authEpoch, ticket) && button.isConnected) setBusy(button, false);
   }
 }
 
