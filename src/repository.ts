@@ -46,3 +46,206 @@ export async function deleteStudent(db: D1Database, studentId: number): Promise<
 export async function clearStudents(db: D1Database): Promise<void> {
   await db.prepare("DELETE FROM students").run();
 }
+
+interface AssignmentRow {
+  id: number;
+  content: string;
+  due_at: number;
+  created_at: number;
+  updated_at: number;
+  total?: number;
+  submitted?: number;
+  submission_id?: number | null;
+  submitted_at?: number | null;
+  is_late?: number | null;
+  version?: number | null;
+}
+
+export interface AssignmentView {
+  id: number;
+  content: string;
+  dueAt: number;
+  createdAt: number;
+  updatedAt: number;
+  total?: number;
+  submitted?: number;
+  missing?: number;
+  submission?: {
+    id: number;
+    submittedAt: number;
+    isLate: boolean;
+    version: number;
+  } | null;
+}
+
+function assignmentView(row: AssignmentRow): AssignmentView {
+  const total = row.total;
+  const submitted = row.submitted;
+  return {
+    id: row.id,
+    content: row.content,
+    dueAt: row.due_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(total === undefined ? {} : { total }),
+    ...(submitted === undefined ? {} : { submitted, missing: total! - submitted }),
+    ...(row.submission_id === undefined
+      ? {}
+      : {
+          submission: row.submission_id === null
+            ? null
+            : {
+                id: row.submission_id,
+                submittedAt: row.submitted_at!,
+                isLate: row.is_late === 1,
+                version: row.version!,
+              },
+        }),
+  };
+}
+
+export async function createAssignmentRecord(
+  db: D1Database,
+  content: string,
+  dueAt: number,
+  studentIds: number[],
+): Promise<AssignmentView> {
+  const placeholders = studentIds.map(() => "?").join(",");
+  const active = await db.prepare(
+    `SELECT id FROM students WHERE active = 1 AND id IN (${placeholders})`,
+  )
+    .bind(...studentIds)
+    .all<{ id: number }>();
+  if (active.results.length !== studentIds.length) {
+    throw new Error("INVALID_TARGETS");
+  }
+  const now = Date.now();
+  const inserted = await db.prepare(
+    `INSERT INTO assignments (content, due_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?) RETURNING id, content, due_at, created_at, updated_at`,
+  )
+    .bind(content, dueAt, now, now)
+    .first<AssignmentRow>();
+  if (!inserted) throw new Error("ASSIGNMENT_INSERT_FAILED");
+  try {
+    await db.batch(
+      studentIds.map((studentId) =>
+        db.prepare(
+          "INSERT INTO assignment_targets (assignment_id, student_id, created_at) VALUES (?, ?, ?)",
+        ).bind(inserted.id, studentId, now),
+      ),
+    );
+  } catch (error) {
+    await db.prepare("DELETE FROM assignments WHERE id = ?").bind(inserted.id).run();
+    throw error;
+  }
+  return assignmentView(inserted);
+}
+
+export async function listAdminAssignments(db: D1Database): Promise<AssignmentView[]> {
+  const result = await db.prepare(
+    `SELECT a.id, a.content, a.due_at, a.created_at, a.updated_at,
+            COUNT(t.student_id) AS total, COUNT(s.id) AS submitted
+       FROM assignments a
+       JOIN assignment_targets t ON t.assignment_id = a.id
+       LEFT JOIN submissions s
+         ON s.assignment_id = t.assignment_id AND s.student_id = t.student_id
+      GROUP BY a.id
+      ORDER BY a.created_at DESC, a.id DESC`,
+  ).all<AssignmentRow>();
+  return result.results.map(assignmentView);
+}
+
+export async function listStudentAssignments(
+  db: D1Database,
+  studentId: number,
+): Promise<AssignmentView[]> {
+  const result = await db.prepare(
+    `SELECT a.id, a.content, a.due_at, a.created_at, a.updated_at,
+            s.id AS submission_id, s.submitted_at, s.is_late, s.version
+       FROM assignments a
+       JOIN assignment_targets t ON t.assignment_id = a.id
+       LEFT JOIN submissions s
+         ON s.assignment_id = a.id AND s.student_id = t.student_id
+      WHERE t.student_id = ?
+      ORDER BY a.due_at DESC, a.id DESC`,
+  )
+    .bind(studentId)
+    .all<AssignmentRow>();
+  return result.results.map(assignmentView);
+}
+
+interface StatusRow {
+  id: number;
+  display_name: string;
+  submission_id: number | null;
+  submitted_at: number | null;
+  is_late: number | null;
+  version: number | null;
+}
+
+export async function assignmentStatus(db: D1Database, assignmentId: number) {
+  const assignment = await db.prepare(
+    "SELECT id, content, due_at, created_at, updated_at FROM assignments WHERE id = ?",
+  )
+    .bind(assignmentId)
+    .first<AssignmentRow>();
+  if (!assignment) return null;
+  const rows = await db.prepare(
+    `SELECT st.id, st.display_name, s.id AS submission_id,
+            s.submitted_at, s.is_late, s.version
+       FROM assignment_targets t
+       JOIN students st ON st.id = t.student_id
+       LEFT JOIN submissions s
+         ON s.assignment_id = t.assignment_id AND s.student_id = t.student_id
+      WHERE t.assignment_id = ?
+      ORDER BY st.login_name`,
+  )
+    .bind(assignmentId)
+    .all<StatusRow>();
+  const students = rows.results.map((row) => ({
+    id: row.id,
+    name: row.display_name,
+    status: row.submission_id === null ? "missing" : "submitted",
+    ...(row.submission_id === null
+      ? {}
+      : {
+          submission: {
+            id: row.submission_id,
+            submittedAt: row.submitted_at!,
+            isLate: row.is_late === 1,
+            version: row.version!,
+          },
+        }),
+  }));
+  const submitted = students.filter((student) => student.status === "submitted").length;
+  return {
+    assignment: assignmentView(assignment),
+    summary: { total: students.length, submitted, missing: students.length - submitted },
+    students,
+  };
+}
+
+export async function updateAssignmentRecord(
+  db: D1Database,
+  assignmentId: number,
+  values: { content?: string; dueAt?: number },
+): Promise<AssignmentView | null> {
+  const current = await db.prepare(
+    "SELECT id, content, due_at, created_at, updated_at FROM assignments WHERE id = ?",
+  )
+    .bind(assignmentId)
+    .first<AssignmentRow>();
+  if (!current) return null;
+  const content = values.content ?? current.content;
+  const dueAt = values.dueAt ?? current.due_at;
+  const updatedAt = Date.now();
+  await db.batch([
+    db.prepare("UPDATE assignments SET content = ?, due_at = ?, updated_at = ? WHERE id = ?")
+      .bind(content, dueAt, updatedAt, assignmentId),
+    db.prepare(
+      "UPDATE submissions SET is_late = CASE WHEN submitted_at > ? THEN 1 ELSE 0 END WHERE assignment_id = ?",
+    ).bind(dueAt, assignmentId),
+  ]);
+  return { ...assignmentView(current), content, dueAt, updatedAt };
+}

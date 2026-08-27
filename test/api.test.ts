@@ -33,6 +33,41 @@ async function loginAdmin(): Promise<string> {
   return sessionCookie(response);
 }
 
+async function addTestStudents(cookie: string, names = ["zhangsan", "lisi"]) {
+  const response = await api("/api/admin/students", {
+    method: "POST",
+    headers: { cookie, "content-type": "application/json" },
+    body: JSON.stringify({ names }),
+  });
+  expect(response.status).toBe(201);
+  return (await response.json<{
+    students: Array<{ id: number; loginName: string; displayName: string }>;
+  }>()).students;
+}
+
+async function loginStudent(name: string): Promise<string> {
+  const response = await api("/api/login", {
+    method: "POST",
+    ...jsonBody({ name }),
+  });
+  expect(response.status).toBe(200);
+  return sessionCookie(response);
+}
+
+async function createAssignment(
+  cookie: string,
+  studentIds: number[],
+  dueAt = new Date(Date.now() + 3_600_000).toISOString(),
+) {
+  const response = await api("/api/admin/assignments", {
+    method: "POST",
+    headers: { cookie, "content-type": "application/json" },
+    body: JSON.stringify({ content: "完成第 1 页练习", dueAt, studentIds }),
+  });
+  expect(response.status).toBe(201);
+  return (await response.json<{ assignment: { id: number; dueAt: number } }>()).assignment;
+}
+
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions"),
@@ -251,5 +286,109 @@ describe("worker", () => {
     });
     expect(accepted.status).toBe(204);
     expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM students").first("count")).toBe(0);
+  });
+
+  it("creates an assignment for selected active students", async () => {
+    const cookie = await loginAdmin();
+    const students = await addTestStudents(cookie);
+    const dueAt = new Date(Date.now() + 7_200_000).toISOString();
+
+    const assignment = await createAssignment(cookie, [students[0].id], dueAt);
+    const targets = await env.DB.prepare(
+      "SELECT student_id FROM assignment_targets WHERE assignment_id = ?",
+    )
+      .bind(assignment.id)
+      .all<{ student_id: number }>();
+
+    expect(assignment.dueAt).toBe(Date.parse(dueAt));
+    expect(targets.results.map((row) => row.student_id)).toEqual([students[0].id]);
+  });
+
+  it("rejects empty content and missing targets", async () => {
+    const cookie = await loginAdmin();
+    const response = await api("/api/admin/assignments", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ content: " ", dueAt: new Date().toISOString(), studentIds: [] }),
+    });
+    expect(response.status).toBe(400);
+  });
+
+  it("shows students only their targeted assignments", async () => {
+    const adminCookie = await loginAdmin();
+    const students = await addTestStudents(adminCookie);
+    await createAssignment(adminCookie, [students[0].id]);
+    await createAssignment(adminCookie, [students[1].id]);
+    const studentCookie = await loginStudent("zhangsan");
+
+    const response = await api("/api/assignments", { headers: { cookie: studentCookie } });
+    const body = await response.json<{ assignments: Array<{ content: string }> }>();
+
+    expect(response.status).toBe(200);
+    expect(body.assignments).toHaveLength(1);
+    expect(body.assignments[0].content).toBe("完成第 1 页练习");
+  });
+
+  it("reports submitted and missing students to the administrator", async () => {
+    const cookie = await loginAdmin();
+    const students = await addTestStudents(cookie);
+    const assignment = await createAssignment(cookie, students.map((student) => student.id));
+    await env.DB.prepare(
+      `INSERT INTO submissions
+        (assignment_id, student_id, object_key, content_type, file_size, version, submitted_at, is_late)
+       VALUES (?, ?, ?, ?, ?, 1, ?, 0)`,
+    )
+      .bind(
+        assignment.id,
+        students.find((student) => student.loginName === "zhangsan")!.id,
+        "test/one.png",
+        "image/png",
+        3,
+        Date.now(),
+      )
+      .run();
+
+    const response = await api(`/api/admin/assignments/${assignment.id}/status`, {
+      headers: { cookie },
+    });
+    const body = await response.json<{
+      summary: { total: number; submitted: number; missing: number };
+      students: Array<{ name: string; status: string; submission?: { id: number } }>;
+    }>();
+
+    expect(body.summary).toEqual({ total: 2, submitted: 1, missing: 1 });
+    expect(body.students.find((student) => student.name === "zhangsan")?.status).toBe("submitted");
+    expect(body.students.find((student) => student.name === "lisi")?.status).toBe("missing");
+  });
+
+  it("recalculates late flags when the deadline changes", async () => {
+    const cookie = await loginAdmin();
+    const students = await addTestStudents(cookie, ["zhangsan"]);
+    const submittedAt = Date.now();
+    const assignment = await createAssignment(
+      cookie,
+      [students[0].id],
+      new Date(submittedAt + 3_600_000).toISOString(),
+    );
+    await env.DB.prepare(
+      `INSERT INTO submissions
+        (assignment_id, student_id, object_key, content_type, file_size, version, submitted_at, is_late)
+       VALUES (?, ?, ?, ?, ?, 1, ?, 0)`,
+    )
+      .bind(assignment.id, students[0].id, "test/late.png", "image/png", 3, submittedAt)
+      .run();
+
+    const response = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "PATCH",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ dueAt: new Date(submittedAt - 1_000).toISOString() }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(
+      await env.DB.prepare("SELECT is_late FROM submissions WHERE assignment_id = ?")
+        .bind(assignment.id)
+        .first("is_late"),
+    ).toBe(1);
   });
 });

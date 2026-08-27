@@ -17,10 +17,15 @@ import {
   requireSameOrigin,
 } from "./http";
 import {
+  assignmentStatus,
   clearStudents,
+  createAssignmentRecord,
   deleteStudent,
+  listAdminAssignments,
+  listStudentAssignments,
   listStudents,
   submissionKeysForStudent,
+  updateAssignmentRecord,
 } from "./repository";
 
 async function login(request: Request, env: Env): Promise<Response> {
@@ -155,6 +160,70 @@ async function removeAllStudents(request: Request, env: Env): Promise<Response> 
   return new Response(null, { status: 204 });
 }
 
+function assignmentContent(value: unknown, optional = false): string | undefined {
+  if (value === undefined && optional) return undefined;
+  if (typeof value !== "string" || value.trim().length === 0 || value.trim().length > 500) {
+    throw new ApiError(400, "作业内容应为 1 至 500 个字符");
+  }
+  return value.trim();
+}
+
+function assignmentDueAt(value: unknown, optional = false): number | undefined {
+  if (value === undefined && optional) return undefined;
+  if (typeof value !== "string") throw new ApiError(400, "完成时间无效");
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) throw new ApiError(400, "完成时间无效");
+  return parsed;
+}
+
+function assignmentStudentIds(value: unknown): number[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 100) {
+    throw new ApiError(400, "至少选择一名学生");
+  }
+  const ids = [...new Set(value.map(Number))];
+  if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+    throw new ApiError(400, "学生编号无效");
+  }
+  return ids;
+}
+
+async function addAssignment(request: Request, env: Env): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const body = await readJsonObject(request);
+  const content = assignmentContent(body.content)!;
+  const dueAt = assignmentDueAt(body.dueAt)!;
+  const studentIds = assignmentStudentIds(body.studentIds);
+  try {
+    const assignment = await createAssignmentRecord(env.DB, content, dueAt, studentIds);
+    return json({ assignment }, 201);
+  } catch (error) {
+    if (error instanceof Error && error.message === "INVALID_TARGETS") {
+      throw new ApiError(400, "选中的学生不存在或已停用");
+    }
+    throw error;
+  }
+}
+
+async function editAssignment(
+  request: Request,
+  env: Env,
+  assignmentIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const assignmentId = Number(assignmentIdText);
+  const body = await readJsonObject(request);
+  const content = assignmentContent(body.content, true);
+  const dueAt = assignmentDueAt(body.dueAt, true);
+  if (content === undefined && dueAt === undefined) {
+    throw new ApiError(400, "没有需要修改的内容");
+  }
+  const assignment = await updateAssignmentRecord(env.DB, assignmentId, { content, dueAt });
+  if (!assignment) throw new ApiError(404, "作业不存在");
+  return json({ assignment });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
@@ -183,6 +252,29 @@ export default {
       const studentDeleteMatch = url.pathname.match(/^\/api\/admin\/students\/(\d+)$/);
       if (request.method === "DELETE" && studentDeleteMatch) {
         return await removeStudent(request, env, studentDeleteMatch[1]);
+      }
+      if (request.method === "GET" && url.pathname === "/api/assignments") {
+        const session = requireSession(await getSession(request, env));
+        const assignments = session.role === "admin"
+          ? await listAdminAssignments(env.DB)
+          : await listStudentAssignments(env.DB, session.studentId!);
+        return json({ assignments });
+      }
+      if (request.method === "POST" && url.pathname === "/api/admin/assignments") {
+        return await addAssignment(request, env);
+      }
+      const assignmentStatusMatch = url.pathname.match(
+        /^\/api\/admin\/assignments\/(\d+)\/status$/,
+      );
+      if (request.method === "GET" && assignmentStatusMatch) {
+        await requireAdmin(request, env);
+        const status = await assignmentStatus(env.DB, Number(assignmentStatusMatch[1]));
+        if (!status) throw new ApiError(404, "作业不存在");
+        return json(status);
+      }
+      const assignmentEditMatch = url.pathname.match(/^\/api\/admin\/assignments\/(\d+)$/);
+      if (request.method === "PATCH" && assignmentEditMatch) {
+        return await editAssignment(request, env, assignmentEditMatch[1]);
       }
       if (url.pathname.startsWith("/api/")) {
         throw new ApiError(404, "接口不存在");
