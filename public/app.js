@@ -21,7 +21,7 @@ const authGeneration = createGenerationGate();
 const studentLoadGeneration = createGenerationGate();
 const adminScopeController = createAdminScopeController();
 const adminAssignmentScopeState = createAdminAssignmentScopeState();
-const adminMutationCoordinator = createAdminMutationCoordinator();
+let adminMutationCoordinator = createAdminMutationCoordinator();
 const assignmentActionLock = createAssignmentActionLock();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
@@ -126,6 +126,11 @@ function startAuthTransition() {
   const authEpoch = authGeneration.next();
   studentLoadGeneration.next();
   adminScopeController.reset();
+  adminMutationCoordinator = createAdminMutationCoordinator();
+  $$("#admin-view button").forEach((button) => {
+    if (button.dataset.label) setBusy(button, false);
+    button.disabled = false;
+  });
   cleanupLiveSubmissionForms();
   return authEpoch;
 }
