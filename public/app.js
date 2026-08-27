@@ -321,8 +321,9 @@ $("#login-name").addEventListener("input", (event) => {
 
 $("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const button = $("button[type=submit]", event.currentTarget);
-  const form = new FormData(event.currentTarget);
+  const loginForm = event.currentTarget;
+  const button = $("button[type=submit]", loginForm);
+  const form = new FormData(loginForm);
   setBusy(button, true);
   try {
     const result = await api("/api/login", {
@@ -330,7 +331,7 @@ $("#login-form").addEventListener("submit", async (event) => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: form.get("name"), password: form.get("password") }),
     });
-    event.currentTarget.reset();
+    loginForm.reset();
     $("#password-group").hidden = true;
     await showApp(result.user);
   } catch (error) {
