@@ -23,7 +23,7 @@ const studentLoadGeneration = createGenerationGate();
 const adminScopeController = createAdminScopeController();
 const adminAssignmentScopeState = createAdminAssignmentScopeState();
 let adminMutationCoordinator = createAdminMutationCoordinator();
-const assignmentActionLock = createAssignmentActionLock();
+let assignmentActionLock = createAssignmentActionLock();
 const adminControlTokens = createControlOperationTokens();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
@@ -129,6 +129,7 @@ function startAuthTransition() {
   studentLoadGeneration.next();
   adminScopeController.reset();
   adminMutationCoordinator = createAdminMutationCoordinator();
+  assignmentActionLock = createAssignmentActionLock();
   const adminControls = $$("#admin-view button");
   adminControlTokens.reset(adminControls);
   adminControls.forEach((button) => {
@@ -604,10 +605,11 @@ async function handleAssignmentAction(button) {
     if (!confirmation) return toast("未知的任务操作", true);
     if (!confirm(confirmation)) return;
   }
-  if (!assignmentActionLock.acquire(assignment.id)) return;
+  const actionLock = assignmentActionLock;
+  if (!actionLock.acquire(assignment.id)) return toast("这项任务正在处理中，请稍候", true);
   const request = assignmentActionRequest(assignment.id, action);
   if (!request) {
-    assignmentActionLock.release(assignment.id);
+    actionLock.release(assignment.id);
     return toast("未知的任务操作", true);
   }
 
@@ -620,7 +622,7 @@ async function handleAssignmentAction(button) {
     authEpoch,
     mutate: () => api(request.path, request.options),
     finalize: ({ current }) => {
-      assignmentActionLock.release(assignment.id);
+      actionLock.release(assignment.id);
       if (current && button.isConnected && adminControlTokens.isCurrent(button, controlToken)) {
         setBusy(button, false);
         button.dataset.busy = "";

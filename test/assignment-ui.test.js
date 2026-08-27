@@ -236,6 +236,17 @@ describe("assignment action requests", () => {
     expect(lock.acquire(41)).toBe(true);
   });
 
+  it("keeps a new-session assignment lock independent from an old release", () => {
+    const oldLock = createAssignmentActionLock();
+    expect(oldLock.acquire(9)).toBe(true);
+    const newLock = createAssignmentActionLock();
+    expect(newLock.acquire(9)).toBe(true);
+    oldLock.release(9);
+    expect(newLock.acquire(9)).toBe(false);
+    newLock.release(9);
+    expect(newLock.acquire(9)).toBe(true);
+  });
+
   it("settles a successful mutation before surfacing a current reload error", async () => {
     expect(runTicketedAdminMutation).toBeTypeOf("function");
     const controller = createAdminScopeController();
@@ -295,6 +306,8 @@ describe("teacher assignment integration", () => {
     expect(appSource).toContain("beginAdminAssignmentLoad(scope)");
     expect(appSource).toContain("failAdminAssignmentLoad(scope, error)");
     expect(appSource).toContain("createAdminMutationCoordinator");
+    expect(appSource).toContain("assignmentActionLock = createAssignmentActionLock()");
+    expect(appSource).toContain("const actionLock = assignmentActionLock");
   });
 
   it("renders policy-backed actions and confirms the exact permanent-delete payload", () => {
