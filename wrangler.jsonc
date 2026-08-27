@@ -17,10 +17,10 @@
       "migrations_dir": "migrations"
     }
   ],
-  "r2_buckets": [
+  "kv_namespaces": [
     {
       "binding": "SUBMISSIONS",
-      "bucket_name": "homework-app-submissions"
+      "id": "00000000000000000000000000000000"
     }
   ],
   "vars": {

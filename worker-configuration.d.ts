@@ -1,6 +1,6 @@
 interface Env {
   DB: D1Database;
-  SUBMISSIONS: R2Bucket;
+  SUBMISSIONS: KVNamespace;
   ASSETS: Fetcher;
   ADMIN_PASSWORD: string;
   APP_TIME_ZONE: string;

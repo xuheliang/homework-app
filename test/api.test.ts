@@ -77,9 +77,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM students"),
   ]);
   const objects = await env.SUBMISSIONS.list();
-  if (objects.objects.length > 0) {
-    await env.SUBMISSIONS.delete(objects.objects.map((object) => object.key));
-  }
+  await Promise.all(objects.keys.map((object) => env.SUBMISSIONS.delete(object.name)));
 });
 
 describe("worker", () => {
@@ -422,7 +420,7 @@ describe("worker", () => {
     expect(response.status).toBe(201);
     expect(body.submission).toMatchObject({ version: 1, isLate: true });
     expect(body.submission.imageUrl).toBe(`/api/submissions/${body.submission.id}/image`);
-    expect((await env.SUBMISSIONS.list()).objects).toHaveLength(1);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(1);
   });
 
   it("rejects non-images, oversized images, and non-target students", async () => {
@@ -483,7 +481,7 @@ describe("worker", () => {
 
     const first = await upload([1, 2, 3]);
     const firstBody = await first.json<{ submission: { id: number; version: number } }>();
-    const firstKey = (await env.SUBMISSIONS.list()).objects[0].key;
+    const firstKey = (await env.SUBMISSIONS.list()).keys[0].name;
     const second = await upload([4, 5, 6]);
     const secondBody = await second.json<{ submission: { id: number; version: number } }>();
 
@@ -491,7 +489,7 @@ describe("worker", () => {
     expect(secondBody.submission.id).toBe(firstBody.submission.id);
     expect(secondBody.submission.version).toBe(2);
     expect(await env.SUBMISSIONS.get(firstKey)).toBeNull();
-    expect((await env.SUBMISSIONS.list()).objects).toHaveLength(1);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(1);
   });
 
   it("serves submission images only to the owner or administrator", async () => {

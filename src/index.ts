@@ -16,6 +16,7 @@ import {
   readJsonObject,
   requireSameOrigin,
 } from "./http";
+import { deleteImages, getImage, putImage } from "./image-store";
 import {
   assignmentStatus,
   clearStudents,
@@ -144,7 +145,7 @@ async function removeStudent(
     throw new ApiError(400, "学生编号无效");
   }
   const keys = await submissionKeysForStudent(env.DB, studentId);
-  if (keys.length > 0) await env.SUBMISSIONS.delete(keys);
+  await deleteImages(env.SUBMISSIONS, keys);
   if (!(await deleteStudent(env.DB, studentId))) {
     throw new ApiError(404, "学生不存在");
   }
@@ -159,7 +160,7 @@ async function removeAllStudents(request: Request, env: Env): Promise<Response> 
     throw new ApiError(400, "需要确认清空全部学生");
   }
   const keys = await submissionKeysForStudent(env.DB);
-  if (keys.length > 0) await env.SUBMISSIONS.delete(keys);
+  await deleteImages(env.SUBMISSIONS, keys);
   await clearStudents(env.DB);
   return new Response(null, { status: 204 });
 }
@@ -265,9 +266,7 @@ async function submitImage(
 
   const previous = await existingSubmission(env.DB, assignmentId, session.studentId!);
   const objectKey = `submissions/${assignmentId}/${session.studentId}/${crypto.randomUUID()}.${imageExtension(image.type)}`;
-  await env.SUBMISSIONS.put(objectKey, await image.arrayBuffer(), {
-    httpMetadata: { contentType: image.type },
-  });
+  await putImage(env.SUBMISSIONS, objectKey, await image.arrayBuffer());
 
   const submittedAt = Date.now();
   let submission;
@@ -282,11 +281,11 @@ async function submitImage(
       isLate: submittedAt > dueAt,
     });
   } catch (error) {
-    await env.SUBMISSIONS.delete(objectKey);
+    await deleteImages(env.SUBMISSIONS, [objectKey]);
     throw error;
   }
   if (previous && previous.objectKey !== objectKey) {
-    await env.SUBMISSIONS.delete(previous.objectKey);
+    await deleteImages(env.SUBMISSIONS, [previous.objectKey]);
   }
   return json(
     {
@@ -313,9 +312,9 @@ async function readSubmissionImage(
   if (session.role !== "admin" && session.studentId !== submission.studentId) {
     throw new ApiError(403, "没有访问权限");
   }
-  const object = await env.SUBMISSIONS.get(submission.objectKey);
-  if (!object) throw new ApiError(404, "作业图片不存在");
-  return new Response(object.body, {
+  const image = await getImage(env.SUBMISSIONS, submission.objectKey);
+  if (!image) throw new ApiError(404, "作业图片暂时不可用，请稍后刷新");
+  return new Response(image, {
     headers: {
       "content-type": submission.contentType,
       "content-length": String(submission.fileSize),
