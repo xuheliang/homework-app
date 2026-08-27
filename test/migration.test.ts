@@ -32,4 +32,14 @@ describe("multi-image lifecycle migration", () => {
       position: 0,
     });
   });
+
+  it("rejects negative image deletion attempts", async () => {
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO image_deletion_queue (object_key, queued_at, attempts) VALUES ('legacy/negative-attempts.png', ?, -1)",
+      )
+        .bind(1_787_810_000_000)
+        .run(),
+    ).rejects.toThrow();
+  });
 });

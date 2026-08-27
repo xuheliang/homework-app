@@ -27,13 +27,10 @@ INSERT INTO submission_images
   (submission_id, object_key, content_type, file_size, position, created_at)
 SELECT id, object_key, content_type, file_size, 0, submitted_at FROM submissions;
 
-CREATE INDEX idx_submission_images_submission
-  ON submission_images(submission_id, position);
-
 CREATE TABLE image_deletion_queue (
   object_key TEXT PRIMARY KEY,
   queued_at INTEGER NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   last_error TEXT
 );
 
