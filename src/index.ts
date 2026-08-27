@@ -16,25 +16,47 @@ import {
   readJsonObject,
   requireSameOrigin,
 } from "./http";
-import { deleteImages, getImage, putImage } from "./image-store";
+import { deleteImages, getImage, putImagesWithRollback } from "./image-store";
 import {
   assignmentStatus,
+  type AssignmentView,
   type AssignmentScope,
   type AssignmentStateAction,
   clearStudents,
   createAssignmentRecord,
   deleteStudent,
-  existingSubmission,
   listAdminAssignments,
   listStudentAssignments,
   listStudents,
-  saveSubmission,
+  saveSubmissionWithImages,
+  submissionImageById,
   submissionById,
   submissionKeysForStudent,
-  targetDeadline,
+  targetAssignment,
   transitionAssignment,
   updateAssignmentRecord,
 } from "./repository";
+
+function publicImages(images: Array<{ id: number; position: number }>) {
+  return images.map((image) => ({
+    id: image.id,
+    position: image.position,
+    imageUrl: `/api/submission-images/${image.id}`,
+  }));
+}
+
+function publicAssignment(assignment: AssignmentView) {
+  return {
+    ...assignment,
+    ...(assignment.submission === undefined
+      ? {}
+      : {
+          submission: assignment.submission === null
+            ? null
+            : { ...assignment.submission, images: publicImages(assignment.submission.images) },
+        }),
+  };
+}
 
 async function login(request: Request, env: Env): Promise<Response> {
   requireSameOrigin(request);
@@ -287,9 +309,10 @@ async function submitImage(
 ): Promise<Response> {
   requireSameOrigin(request);
   const session = requireRole(await getSession(request, env), "student");
-  const assignmentId = Number(assignmentIdText);
-  const dueAt = await targetDeadline(env.DB, assignmentId, session.studentId!);
-  if (dueAt === null) throw new ApiError(403, "这项作业没有布置给你");
+  const assignmentId = parseAssignmentId(assignmentIdText);
+  const assignment = await targetAssignment(env.DB, assignmentId, session.studentId!);
+  if (assignment === null) throw new ApiError(403, "这项作业没有布置给你");
+  if (assignment.status !== "published") throw new ApiError(409, "当前作业不接受提交");
 
   let form: FormData;
   try {
@@ -297,34 +320,45 @@ async function submitImage(
   } catch {
     throw new ApiError(400, "图片上传内容无效");
   }
-  const image = form.get("image");
-  if (!(image instanceof File)) throw new ApiError(400, "请选择一张作业截图");
-  if (!IMAGE_TYPES.has(image.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP 或 GIF 图片");
-  if (image.size === 0) throw new ApiError(400, "图片不能为空");
-  if (image.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
-
-  const previous = await existingSubmission(env.DB, assignmentId, session.studentId!);
-  const objectKey = `submissions/${assignmentId}/${session.studentId}/${crypto.randomUUID()}.${imageExtension(image.type)}`;
-  await putImage(env.SUBMISSIONS, objectKey, await image.arrayBuffer());
+  const files = form.getAll("images");
+  if (files.length === 0 || files.length > 5 || files.some((file) => !(file instanceof File))) {
+    throw new ApiError(400, "请选择 1 至 5 张作业截图");
+  }
+  const images = files as File[];
+  for (const image of images) {
+    if (!IMAGE_TYPES.has(image.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP 或 GIF 图片");
+    if (image.size === 0) throw new ApiError(400, "图片不能为空");
+    if (image.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
+  }
+  const newImages = await Promise.all(images.map(async (image) => ({
+    objectKey: `submissions/${assignmentId}/${session.studentId}/${crypto.randomUUID()}.${imageExtension(image.type)}`,
+    contentType: image.type,
+    fileSize: image.size,
+    value: await image.arrayBuffer(),
+  })));
+  await putImagesWithRollback(env.SUBMISSIONS, newImages.map((image) => ({
+    key: image.objectKey,
+    value: image.value,
+  })));
 
   const submittedAt = Date.now();
   let submission;
   try {
-    submission = await saveSubmission(env.DB, {
+    submission = await saveSubmissionWithImages(env.DB, {
       assignmentId,
       studentId: session.studentId!,
-      objectKey,
-      contentType: image.type,
-      fileSize: image.size,
+      images: newImages,
       submittedAt,
-      isLate: submittedAt > dueAt,
+      isLate: submittedAt > assignment.dueAt,
     });
   } catch (error) {
-    await deleteImages(env.SUBMISSIONS, [objectKey]);
+    await deleteImages(env.SUBMISSIONS, newImages.map((image) => image.objectKey));
     throw error;
   }
-  if (previous && previous.objectKey !== objectKey) {
-    await deleteImages(env.SUBMISSIONS, [previous.objectKey]);
+  try {
+    await deleteImages(env.SUBMISSIONS, submission.obsoleteObjectKeys);
+  } catch {
+    // Persistence and the durable queue succeeded; deletion is best-effort here.
   }
   return json(
     {
@@ -334,9 +368,10 @@ async function submitImage(
         submittedAt: submission.submittedAt,
         isLate: submission.isLate,
         imageUrl: `/api/submissions/${submission.id}/image`,
+        images: publicImages(submission.images),
       },
     },
-    previous ? 200 : 201,
+    submission.version === 1 ? 201 : 200,
   );
 }
 
@@ -351,12 +386,38 @@ async function readSubmissionImage(
   if (session.role !== "admin" && session.studentId !== submission.studentId) {
     throw new ApiError(403, "没有访问权限");
   }
-  const image = await getImage(env.SUBMISSIONS, submission.objectKey);
+  const first = submission.images[0];
+  if (!first) throw new ApiError(404, "作业图片暂时不可用，请稍后刷新");
+  const image = await getImage(env.SUBMISSIONS, first.objectKey);
   if (!image) throw new ApiError(404, "作业图片暂时不可用，请稍后刷新");
   return new Response(image, {
     headers: {
-      "content-type": submission.contentType,
-      "content-length": String(submission.fileSize),
+      "content-type": first.contentType,
+      "content-length": String(first.fileSize),
+      "cache-control": "private, no-store",
+      "content-disposition": "inline",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function readSubmissionImageByMetadataId(
+  request: Request,
+  env: Env,
+  imageIdText: string,
+): Promise<Response> {
+  const session = requireSession(await getSession(request, env));
+  const image = await submissionImageById(env.DB, Number(imageIdText));
+  if (!image) throw new ApiError(404, "作业图片不存在");
+  if (session.role !== "admin" && session.studentId !== image.studentId) {
+    throw new ApiError(403, "没有访问权限");
+  }
+  const value = await getImage(env.SUBMISSIONS, image.objectKey);
+  if (!value) throw new ApiError(404, "作业图片暂时不可用，请稍后刷新");
+  return new Response(value, {
+    headers: {
+      "content-type": image.contentType,
+      "content-length": String(image.fileSize),
       "cache-control": "private, no-store",
       "content-disposition": "inline",
       "x-content-type-options": "nosniff",
@@ -406,7 +467,7 @@ export default {
         } else {
           assignments = await listStudentAssignments(env.DB, session.studentId!);
         }
-        return json({ assignments });
+        return json({ assignments: assignments.map(publicAssignment) });
       }
       if (request.method === "POST" && url.pathname === "/api/admin/assignments") {
         return await addAssignment(request, env);
@@ -418,7 +479,16 @@ export default {
         await requireAdmin(request, env);
         const status = await assignmentStatus(env.DB, parseAssignmentId(assignmentStatusMatch[1]));
         if (!status) throw new ApiError(404, "作业不存在");
-        return json(status);
+        return json({
+          ...status,
+          assignment: publicAssignment(status.assignment),
+          students: status.students.map((student) => ({
+            ...student,
+            ...(student.submission === undefined
+              ? {}
+              : { submission: { ...student.submission, images: publicImages(student.submission.images) } }),
+          })),
+        });
       }
       const assignmentStateMatch = url.pathname.match(/^\/api\/admin\/assignments\/(\d+)\/state$/);
       if (request.method === "PATCH" && assignmentStateMatch) {
@@ -437,6 +507,10 @@ export default {
       const submissionImageMatch = url.pathname.match(/^\/api\/submissions\/(\d+)\/image$/);
       if (request.method === "GET" && submissionImageMatch) {
         return await readSubmissionImage(request, env, submissionImageMatch[1]);
+      }
+      const submissionImageMetadataMatch = url.pathname.match(/^\/api\/submission-images\/(\d+)$/);
+      if (request.method === "GET" && submissionImageMetadataMatch) {
+        return await readSubmissionImageByMetadataId(request, env, submissionImageMetadataMatch[1]);
       }
       if (url.pathname.startsWith("/api/")) {
         throw new ApiError(404, "接口不存在");

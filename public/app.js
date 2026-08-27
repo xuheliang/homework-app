@@ -209,13 +209,13 @@ async function loadStudentAssignments() {
         </div>
         ${assignment.submission ? `<p><a href="/api/submissions/${assignment.submission.id}/image" target="_blank" rel="noopener">查看已提交截图 ↗</a></p>` : ""}
         <form class="upload-zone submission-form" data-id="${assignment.id}">
-          <label for="image-${assignment.id}">${assignment.submission ? "重新选择截图" : "选择作业截图"}</label>
+          <label for="image-${assignment.id}">${assignment.submission ? "重新选择截图" : "选择作业截图（最多五张）"}</label>
           <div class="upload-row">
-            <input id="image-${assignment.id}" name="image" type="file" accept="image/jpeg,image/png,image/webp,image/gif" required />
+            <input id="image-${assignment.id}" name="images" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple required />
             <button class="button button-primary" type="submit">${assignment.submission ? "重新提交" : "提交作业"}</button>
           </div>
           <img class="upload-preview" alt="待提交截图预览" />
-          <p class="form-hint">支持 JPG、PNG、WebP、GIF，单张不超过 8 MiB。</p>
+          <p class="form-hint">支持 JPG、PNG、WebP、GIF，最多五张，单张不超过 8 MiB。</p>
         </form>
       </div>
     </article>
@@ -240,10 +240,10 @@ async function submitHomework(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = $("button[type=submit]", form);
-  const file = $("input[type=file]", form).files?.[0];
-  if (!file) return toast("请先选择一张截图", true);
+  const files = [...($("input[type=file]", form).files || [])];
+  if (files.length === 0 || files.length > 5) return toast("请选择 1 至 5 张截图", true);
   const data = new FormData();
-  data.set("image", file);
+  for (const file of files) data.append("images", file);
   setBusy(button, true);
   try {
     const result = await api(`/api/assignments/${form.dataset.id}/submission`, { method: "POST", body: data });

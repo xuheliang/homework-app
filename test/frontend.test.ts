@@ -16,3 +16,11 @@ describe("login form handling", () => {
     expect(handler).not.toContain("event.currentTarget.reset();");
   });
 });
+
+describe("submission form handling", () => {
+  it("posts repeated images fields for selected screenshots", () => {
+    expect(appSource).toContain('name="images"');
+    expect(appSource).toContain("multiple");
+    expect(appSource).toContain('data.append("images", file);');
+  });
+});

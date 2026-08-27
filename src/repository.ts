@@ -30,8 +30,17 @@ export async function submissionKeysForStudent(
   studentId?: number,
 ): Promise<string[]> {
   const statement = studentId === undefined
-    ? db.prepare("SELECT object_key FROM submissions")
-    : db.prepare("SELECT object_key FROM submissions WHERE student_id = ?").bind(studentId);
+    ? db.prepare(
+      `SELECT object_key FROM submissions
+       UNION SELECT object_key FROM submission_images`,
+    )
+    : db.prepare(
+      `SELECT s.object_key FROM submissions s WHERE s.student_id = ?
+       UNION
+       SELECT i.object_key FROM submission_images i
+       JOIN submissions s ON s.id = i.submission_id
+       WHERE s.student_id = ?`,
+    ).bind(studentId, studentId);
   const result = await statement.all<{ object_key: string }>();
   return result.results.map((row) => row.object_key);
 }
@@ -85,10 +94,14 @@ export interface AssignmentView {
     submittedAt: number;
     isLate: boolean;
     version: number;
+    images: SubmissionImageView[];
   } | null;
 }
 
-function assignmentView(row: AssignmentRow): AssignmentView {
+function assignmentView(
+  row: AssignmentRow,
+  imagesBySubmission = new Map<number, SubmissionImageView[]>(),
+): AssignmentView {
   const total = row.total;
   const submitted = row.submitted;
   return {
@@ -112,6 +125,7 @@ function assignmentView(row: AssignmentRow): AssignmentView {
                 submittedAt: row.submitted_at!,
                 isLate: row.is_late === 1,
                 version: row.version!,
+                images: imagesBySubmission.get(row.submission_id) ?? [],
               },
         }),
   };
@@ -175,7 +189,7 @@ export async function listAdminAssignments(
       GROUP BY a.id
       ORDER BY a.created_at DESC, a.id DESC`,
   ).all<AssignmentRow>();
-  return result.results.map(assignmentView);
+  return result.results.map((row) => assignmentView(row));
 }
 
 export async function listStudentAssignments(
@@ -195,7 +209,11 @@ export async function listStudentAssignments(
   )
     .bind(studentId)
     .all<AssignmentRow>();
-  return result.results.map(assignmentView);
+  const images = await loadSubmissionImages(
+    db,
+    result.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
+  );
+  return result.results.map((row) => assignmentView(row, images));
 }
 
 interface StatusRow {
@@ -228,6 +246,10 @@ export async function assignmentStatus(db: D1Database, assignmentId: number) {
   )
     .bind(assignmentId)
     .all<StatusRow>();
+  const images = await loadSubmissionImages(
+    db,
+    rows.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
+  );
   const students = rows.results.map((row) => ({
     id: row.id,
     name: row.display_name,
@@ -240,6 +262,7 @@ export async function assignmentStatus(db: D1Database, assignmentId: number) {
             submittedAt: row.submitted_at!,
             isLate: row.is_late === 1,
             version: row.version!,
+            images: images.get(row.submission_id) ?? [],
           },
         }),
   }));
@@ -356,6 +379,17 @@ export interface SubmissionView {
   version: number;
   submittedAt: number;
   isLate: boolean;
+  images: SubmissionImageView[];
+}
+
+export interface SubmissionImageView {
+  id: number;
+  submissionId: number;
+  objectKey: string;
+  contentType: string;
+  fileSize: number;
+  position: number;
+  createdAt: number;
 }
 
 interface SubmissionRow {
@@ -370,7 +404,31 @@ interface SubmissionRow {
   is_late: number;
 }
 
-function submissionView(row: SubmissionRow): SubmissionView {
+interface SubmissionImageRow {
+  id: number;
+  submission_id: number;
+  object_key: string;
+  content_type: string;
+  file_size: number;
+  position: number;
+  created_at: number;
+}
+
+interface SubmissionImageJoinRow {
+  id: number | null;
+  submission_id: number;
+  object_key: string | null;
+  content_type: string | null;
+  file_size: number | null;
+  position: number | null;
+  created_at: number | null;
+  legacy_object_key: string;
+  legacy_content_type: string;
+  legacy_file_size: number;
+  legacy_submitted_at: number;
+}
+
+function submissionView(row: SubmissionRow, images: SubmissionImageView[] = []): SubmissionView {
   return {
     id: row.id,
     assignmentId: row.assignment_id,
@@ -381,14 +439,124 @@ function submissionView(row: SubmissionRow): SubmissionView {
     version: row.version,
     submittedAt: row.submitted_at,
     isLate: row.is_late === 1,
+    images,
   };
 }
 
-export async function targetDeadline(
+function submissionImageView(row: SubmissionImageRow): SubmissionImageView {
+  return {
+    id: row.id,
+    submissionId: row.submission_id,
+    objectKey: row.object_key,
+    contentType: row.content_type,
+    fileSize: row.file_size,
+    position: row.position,
+    createdAt: row.created_at,
+  };
+}
+
+export async function reconcileLegacySubmissionImages(
+  db: D1Database,
+  submissionId: number,
+): Promise<void> {
+  const legacy = await db.prepare(
+    `SELECT id, object_key, content_type, file_size, submitted_at
+       FROM submissions WHERE id = ?`,
+  ).bind(submissionId).first<{
+    id: number;
+    object_key: string;
+    content_type: string;
+    file_size: number;
+    submitted_at: number;
+  }>();
+  if (!legacy) return;
+  const images = await db.prepare(
+    `SELECT object_key FROM submission_images WHERE submission_id = ? ORDER BY position`,
+  ).bind(submissionId).all<{ object_key: string }>();
+  if (images.results[0]?.object_key === legacy.object_key) return;
+
+  const now = Date.now();
+  await db.batch([
+    db.prepare(
+      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+       SELECT object_key, ? FROM submission_images
+       WHERE submission_id = ? AND object_key <> ?`,
+    ).bind(now, submissionId, legacy.object_key),
+    db.prepare("DELETE FROM submission_images WHERE submission_id = ?").bind(submissionId),
+    db.prepare(
+      `INSERT INTO submission_images
+        (submission_id, object_key, content_type, file_size, position, created_at)
+       VALUES (?, ?, ?, ?, 0, ?)`,
+    ).bind(
+      legacy.id,
+      legacy.object_key,
+      legacy.content_type,
+      legacy.file_size,
+      legacy.submitted_at,
+    ),
+  ]);
+}
+
+async function loadSubmissionImages(
+  db: D1Database,
+  submissionIds: number[],
+): Promise<Map<number, SubmissionImageView[]>> {
+  const images = new Map<number, SubmissionImageView[]>();
+  if (submissionIds.length === 0) return images;
+  const placeholders = submissionIds.map(() => "?").join(",");
+  const result = await db.prepare(
+    `SELECT i.id, s.id AS submission_id, i.object_key, i.content_type, i.file_size, i.position, i.created_at,
+            s.object_key AS legacy_object_key, s.content_type AS legacy_content_type,
+            s.file_size AS legacy_file_size, s.submitted_at AS legacy_submitted_at
+       FROM submissions s
+       LEFT JOIN submission_images i ON i.submission_id = s.id
+      WHERE s.id IN (${placeholders})
+      ORDER BY s.id, i.position`,
+  ).bind(...submissionIds).all<SubmissionImageJoinRow>();
+  const staleGroups = new Map<number, SubmissionImageJoinRow[]>();
+  for (const row of result.results) {
+    const group = staleGroups.get(row.submission_id) ?? [];
+    group.push(row);
+    staleGroups.set(row.submission_id, group);
+    if (row.id === null) continue;
+    const entries = images.get(row.submission_id) ?? [];
+    entries.push(submissionImageView(row as SubmissionImageRow));
+    images.set(row.submission_id, entries);
+  }
+  const outdated = [...staleGroups.entries()].filter(([, rows]) =>
+    rows[0].object_key !== rows[0].legacy_object_key,
+  );
+  if (outdated.length > 0) {
+    const now = Date.now();
+    await db.batch(outdated.flatMap(([submissionId, rows]) => [
+      db.prepare(
+        `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+         SELECT object_key, ? FROM submission_images
+         WHERE submission_id = ? AND object_key <> ?`,
+      ).bind(now, submissionId, rows[0].legacy_object_key),
+      db.prepare("DELETE FROM submission_images WHERE submission_id = ?").bind(submissionId),
+      db.prepare(
+        `INSERT INTO submission_images
+          (submission_id, object_key, content_type, file_size, position, created_at)
+         VALUES (?, ?, ?, ?, 0, ?)`,
+      ).bind(
+        submissionId,
+        rows[0].legacy_object_key,
+        rows[0].legacy_content_type,
+        rows[0].legacy_file_size,
+        rows[0].legacy_submitted_at,
+      ),
+    ]));
+    return loadSubmissionImages(db, submissionIds);
+  }
+  return images;
+}
+
+export async function targetAssignment(
   db: D1Database,
   assignmentId: number,
   studentId: number,
-): Promise<number | null> {
+): Promise<{ dueAt: number; status: AssignmentStatus } | null> {
   const row = await db.prepare(
     `SELECT a.due_at, a.status, a.archived_from_status, a.status_changed_at
        FROM assignments a
@@ -402,7 +570,7 @@ export async function targetDeadline(
       archived_from_status: Exclude<AssignmentStatus, "archived"> | null;
       status_changed_at: number;
     }>();
-  return row?.due_at ?? null;
+  return row ? { dueAt: row.due_at, status: row.status } : null;
 }
 
 export async function existingSubmission(
@@ -417,22 +585,26 @@ export async function existingSubmission(
   )
     .bind(assignmentId, studentId)
     .first<SubmissionRow>();
-  return row ? submissionView(row) : null;
+  if (!row) return null;
+  await reconcileLegacySubmissionImages(db, row.id);
+  const images = await loadSubmissionImages(db, [row.id]);
+  return submissionView(row, images.get(row.id) ?? []);
 }
 
-export async function saveSubmission(
+export async function saveSubmissionWithImages(
   db: D1Database,
   values: {
     assignmentId: number;
     studentId: number;
-    objectKey: string;
-    contentType: string;
-    fileSize: number;
+    images: Array<{ objectKey: string; contentType: string; fileSize: number }>;
     submittedAt: number;
     isLate: boolean;
   },
-): Promise<SubmissionView> {
-  const row = await db.prepare(
+): Promise<SubmissionView & { obsoleteObjectKeys: string[] }> {
+  const prior = await existingSubmission(db, values.assignmentId, values.studentId);
+  const firstImage = values.images[0];
+  if (!firstImage || values.images.length > 5) throw new Error("INVALID_SUBMISSION_IMAGES");
+  const submission = db.prepare(
     `INSERT INTO submissions
       (assignment_id, student_id, object_key, content_type, file_size, version, submitted_at, is_late)
      VALUES (?, ?, ?, ?, ?, 1, ?, ?)
@@ -445,19 +617,49 @@ export async function saveSubmission(
        is_late = excluded.is_late
      RETURNING id, assignment_id, student_id, object_key, content_type,
                file_size, version, submitted_at, is_late`,
-  )
+    )
     .bind(
       values.assignmentId,
       values.studentId,
-      values.objectKey,
-      values.contentType,
-      values.fileSize,
+      firstImage.objectKey,
+      firstImage.contentType,
+      firstImage.fileSize,
       values.submittedAt,
       values.isLate ? 1 : 0,
-    )
-    .first<SubmissionRow>();
+    );
+  const submissionId = "(SELECT id FROM submissions WHERE assignment_id = ? AND student_id = ?)";
+  const statements: D1PreparedStatement[] = [
+    submission,
+    db.prepare(
+      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+       SELECT object_key, ? FROM submission_images
+       WHERE submission_id = ${submissionId}`,
+    ).bind(values.submittedAt, values.assignmentId, values.studentId),
+    db.prepare(`DELETE FROM submission_images WHERE submission_id = ${submissionId}`)
+      .bind(values.assignmentId, values.studentId),
+    ...values.images.map((image, position) => db.prepare(
+      `INSERT INTO submission_images
+        (submission_id, object_key, content_type, file_size, position, created_at)
+       VALUES (${submissionId}, ?, ?, ?, ?, ?)
+       RETURNING id, submission_id, object_key, content_type, file_size, position, created_at`,
+    ).bind(
+      values.assignmentId,
+      values.studentId,
+      image.objectKey,
+      image.contentType,
+      image.fileSize,
+      position,
+      values.submittedAt,
+    )),
+  ];
+  const results = await db.batch<SubmissionRow | SubmissionImageRow>(statements);
+  const row = results[0].results[0] as SubmissionRow | undefined;
   if (!row) throw new Error("SUBMISSION_SAVE_FAILED");
-  return submissionView(row);
+  const imageResults = results.slice(3).map((result) => result.results[0] as SubmissionImageRow);
+  return {
+    ...submissionView(row, imageResults.map(submissionImageView)),
+    obsoleteObjectKeys: prior?.images.map((image) => image.objectKey) ?? [],
+  };
 }
 
 export async function submissionById(
@@ -471,5 +673,26 @@ export async function submissionById(
   )
     .bind(submissionId)
     .first<SubmissionRow>();
-  return row ? submissionView(row) : null;
+  if (!row) return null;
+  await reconcileLegacySubmissionImages(db, row.id);
+  const images = await loadSubmissionImages(db, [row.id]);
+  return submissionView(row, images.get(row.id) ?? []);
+}
+
+export async function submissionImageById(
+  db: D1Database,
+  imageId: number,
+): Promise<(SubmissionImageView & { studentId: number }) | null> {
+  const statement = db.prepare(
+    `SELECT i.id, i.submission_id, i.object_key, i.content_type, i.file_size, i.position, i.created_at,
+            s.student_id
+       FROM submission_images i
+       JOIN submissions s ON s.id = i.submission_id
+      WHERE i.id = ?`,
+  ).bind(imageId);
+  const row = await statement.first<SubmissionImageRow & { student_id: number }>();
+  if (!row) return null;
+  await reconcileLegacySubmissionImages(db, row.submission_id);
+  const reconciled = await statement.first<SubmissionImageRow & { student_id: number }>();
+  return reconciled ? { ...submissionImageView(reconciled), studentId: reconciled.student_id } : null;
 }
