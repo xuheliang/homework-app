@@ -1,0 +1,163 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_COUNT,
+  TARGET_IMAGE_BYTES,
+  browserAdapters,
+  compressImage,
+  formatBytes,
+  scaledDimensions,
+  validateImageFiles,
+} from "../public/image-tools.js";
+
+const MiB = 1024 * 1024;
+
+function image(name, size, type = "image/jpeg") {
+  return { name, size, type };
+}
+
+function compressionAdapters(encodedSizes, { decodeError, encodeError } = {}) {
+  const close = vi.fn();
+  const decode = vi.fn(async () => {
+    if (decodeError) throw decodeError;
+    return { width: 4000, height: 2000, close };
+  });
+  const encode = vi.fn(async (_decoded, _dimensions, _quality) => {
+    if (encodeError) throw encodeError;
+    return { size: encodedSizes.shift(), type: "image/jpeg" };
+  });
+  const createFile = vi.fn((blob, name) => ({ ...blob, name, type: "image/jpeg" }));
+  return { adapters: { decode, encode, createFile }, decode, encode, createFile, close };
+}
+
+describe("validateImageFiles", () => {
+  it("accepts all supported image types up to the five-file and eight MiB boundaries", () => {
+    const files = [
+      image("one.jpg", MAX_IMAGE_BYTES, "image/jpeg"),
+      image("two.png", 1, "image/png"),
+      image("three.webp", 1, "image/webp"),
+      image("four.gif", 1, "image/gif"),
+      image("five.jpg", 1, "image/jpeg"),
+    ];
+
+    expect(validateImageFiles(files)).toEqual(files);
+    expect(MAX_IMAGE_COUNT).toBe(5);
+  });
+
+  it.each([
+    [[], "请至少选择 1 张图片"],
+    [Array.from({ length: 6 }, (_, index) => image(`${index}.jpg`, 1)), "最多选择 5 张图片"],
+    [[image("bad.bmp", 1, "image/bmp")], "仅支持 JPG、PNG、WebP 或 GIF 图片"],
+    [[image("empty.jpg", 0)], "图片不能为空"],
+    [[image("large.jpg", MAX_IMAGE_BYTES + 1)], "单张图片不能超过 8 MiB"],
+  ])("rejects invalid selections", (files, message) => {
+    expect(() => validateImageFiles(files)).toThrow(message);
+  });
+});
+
+describe("image utility formatting and sizing", () => {
+  it("scales the long edge without upscaling", () => {
+    expect(scaledDimensions(4000, 2000)).toEqual({ width: 2000, height: 1000 });
+    expect(scaledDimensions(500, 250)).toEqual({ width: 500, height: 250 });
+    expect(scaledDimensions(100, 400, 200)).toEqual({ width: 50, height: 200 });
+  });
+
+  it("returns zero dimensions for invalid dimensions", () => {
+    expect(scaledDimensions(0, 20)).toEqual({ width: 0, height: 0 });
+    expect(scaledDimensions(-1, 20)).toEqual({ width: 0, height: 0 });
+    expect(scaledDimensions(Number.NaN, 20)).toEqual({ width: 0, height: 0 });
+  });
+
+  it("formats bytes as readable KB and MB", () => {
+    expect(formatBytes(1024)).toBe("1 KB");
+    expect(formatBytes(1.5 * MiB)).toBe("1.5 MB");
+  });
+});
+
+describe("browser adapters", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("decodes with createImageBitmap", async () => {
+    const bitmap = { width: 1, height: 1 };
+    const createImageBitmap = vi.fn().mockResolvedValue(bitmap);
+    vi.stubGlobal("createImageBitmap", createImageBitmap);
+
+    await expect(browserAdapters.decode(image("one.jpg", 1))).resolves.toBe(bitmap);
+    expect(createImageBitmap).toHaveBeenCalledOnce();
+  });
+
+  it("draws JPEGs on a white canvas background", async () => {
+    const context = { fillStyle: "", fillRect: vi.fn(), drawImage: vi.fn() };
+    const canvas = {
+      getContext: vi.fn(() => context),
+      toBlob: (callback, type, quality) => callback({ size: 10, type, quality }),
+    };
+    vi.stubGlobal("document", { createElement: vi.fn(() => canvas) });
+
+    await expect(browserAdapters.encode({ width: 40, height: 20 }, { width: 20, height: 10 }, 0.8))
+      .resolves.toEqual({ size: 10, type: "image/jpeg", quality: 0.8 });
+    expect(context.fillStyle).toBe("#fff");
+    expect(context.fillRect).toHaveBeenCalledWith(0, 0, 20, 10);
+    expect(context.drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 20, 10);
+  });
+});
+
+describe("compressImage", () => {
+  it("returns already-small originals without decoding", async () => {
+    const file = image("small.png", TARGET_IMAGE_BYTES);
+    const { adapters, decode } = compressionAdapters([]);
+
+    await expect(compressImage(file, {}, adapters)).resolves.toBe(file);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it("tries qualities in order and stops at the target", async () => {
+    const { adapters, encode, createFile, close } = compressionAdapters([
+      2 * MiB,
+      1.5 * MiB,
+      TARGET_IMAGE_BYTES,
+    ]);
+
+    const result = await compressImage(image("photo.png", 3 * MiB), {}, adapters);
+
+    expect(encode.mock.calls.map((call) => call[2])).toEqual([0.88, 0.8, 0.72]);
+    expect(result).toMatchObject({ name: "photo.jpg", type: "image/jpeg", size: TARGET_IMAGE_BYTES });
+    expect(createFile).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("returns the smallest valid candidate when none reaches the target", async () => {
+    const { adapters, close } = compressionAdapters([2.4 * MiB, 2.1 * MiB, 1.8 * MiB, 1.4 * MiB, 1.2 * MiB]);
+
+    const result = await compressImage(image("photo.webp", 3 * MiB), {}, adapters);
+
+    expect(result).toMatchObject({ name: "photo.jpg", type: "image/jpeg", size: 1.2 * MiB });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("falls back to the original when decoding is unavailable or compression is not smaller", async () => {
+    const original = image("photo.gif", 2 * MiB, "image/gif");
+    const unavailable = compressionAdapters([], { decodeError: new Error("not supported") });
+    await expect(compressImage(original, {}, unavailable.adapters)).resolves.toBe(original);
+    expect(unavailable.close).not.toHaveBeenCalled();
+
+    const larger = compressionAdapters([2.5 * MiB, 2.5 * MiB, 2.5 * MiB, 2.5 * MiB, 2.5 * MiB]);
+    await expect(compressImage(original, {}, larger.adapters)).resolves.toBe(original);
+    expect(larger.close).toHaveBeenCalledOnce();
+  });
+
+  it("closes decoded resources when encoding fails", async () => {
+    const { adapters, close } = compressionAdapters([], { encodeError: new Error("canvas failed") });
+
+    await expect(compressImage(image("photo.jpg", 2 * MiB), {}, adapters)).resolves.toMatchObject({ name: "photo.jpg" });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("never returns a result above the server cap", async () => {
+    const { adapters, close } = compressionAdapters([9 * MiB, 9 * MiB, 9 * MiB, 9 * MiB, 9 * MiB]);
+
+    await expect(compressImage(image("huge.png", 9 * MiB), {}, adapters))
+      .rejects.toThrow("图片压缩失败，请更换图片");
+    expect(close).toHaveBeenCalledOnce();
+  });
+});

@@ -1,0 +1,143 @@
+export const MAX_IMAGE_COUNT = 5;
+export const TARGET_IMAGE_BYTES = 1024 * 1024;
+export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+export const SUPPORTED_IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+]);
+
+const COMPRESSION_QUALITIES = [0.88, 0.8, 0.72, 0.64, 0.56];
+
+export function validateImageFiles(files) {
+  const selected = Array.from(files ?? []);
+  if (selected.length === 0) throw new Error("请至少选择 1 张图片");
+  if (selected.length > MAX_IMAGE_COUNT) throw new Error("最多选择 5 张图片");
+
+  for (const file of selected) {
+    if (!SUPPORTED_IMAGE_TYPES.has(file?.type)) {
+      throw new Error("仅支持 JPG、PNG、WebP 或 GIF 图片");
+    }
+    if (!Number.isFinite(file.size) || file.size <= 0) {
+      throw new Error("图片不能为空");
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      throw new Error("单张图片不能超过 8 MiB");
+    }
+  }
+  return selected;
+}
+
+export function scaledDimensions(width, height, maxDimension = 2000) {
+  if (![width, height, maxDimension].every((value) => Number.isFinite(value) && value > 0)) {
+    return { width: 0, height: 0 };
+  }
+
+  const longestEdge = Math.max(width, height);
+  if (longestEdge <= maxDimension) return { width, height };
+
+  const scale = maxDimension / longestEdge;
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
+
+export function formatBytes(bytes) {
+  const value = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  const unit = value >= TARGET_IMAGE_BYTES ? "MB" : "KB";
+  const divisor = unit === "MB" ? TARGET_IMAGE_BYTES : 1024;
+  return `${Number((value / divisor).toFixed(1))} ${unit}`;
+}
+
+export const browserAdapters = {
+  decode(file) {
+    if (typeof createImageBitmap !== "function") {
+      throw new Error("Image decoding is unavailable");
+    }
+    return createImageBitmap(file);
+  },
+
+  async encode(decoded, dimensions, quality) {
+    if (typeof document === "undefined") {
+      throw new Error("Canvas encoding is unavailable");
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = dimensions.width;
+    canvas.height = dimensions.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Canvas 2D context is unavailable");
+
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, dimensions.width, dimensions.height);
+    context.drawImage(decoded, 0, 0, dimensions.width, dimensions.height);
+
+    return new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("Canvas image encoding failed"));
+      }, "image/jpeg", quality);
+    });
+  },
+
+  createFile(blob, name) {
+    if (typeof File !== "function") throw new Error("File construction is unavailable");
+    return new File([blob], name, { type: "image/jpeg" });
+  },
+};
+
+function hasUsableSize(value) {
+  return Boolean(value) && Number.isFinite(value.size) && value.size > 0;
+}
+
+function jpegName(file) {
+  const base = String(file?.name || "image").replace(/\.[^.]*$/, "") || "image";
+  return `${base}.jpg`;
+}
+
+function compressionFailure() {
+  return new Error("图片压缩失败，请更换图片");
+}
+
+export async function compressImage(file, options = {}, adapters = browserAdapters) {
+  const targetBytes = options.targetBytes ?? TARGET_IMAGE_BYTES;
+  const maxDimension = options.maxDimension ?? 2000;
+  const originalSize = file?.size;
+  const originalIsSafe = Number.isFinite(originalSize) && originalSize > 0 && originalSize <= MAX_IMAGE_BYTES;
+
+  if (originalIsSafe && originalSize <= targetBytes) return file;
+
+  let decoded;
+  try {
+    if (typeof adapters?.decode !== "function" || typeof adapters?.encode !== "function") {
+      throw new Error("Image compression is unavailable");
+    }
+    decoded = await adapters.decode(file);
+    const dimensions = scaledDimensions(decoded?.width, decoded?.height, maxDimension);
+    if (dimensions.width === 0 || dimensions.height === 0) throw new Error("Invalid image dimensions");
+
+    let bestCandidate = null;
+    for (const quality of COMPRESSION_QUALITIES) {
+      const encoded = await adapters.encode(decoded, dimensions, quality);
+      if (!hasUsableSize(encoded) || encoded.size > MAX_IMAGE_BYTES) continue;
+      if (encoded.size >= originalSize) continue;
+
+      if (!bestCandidate || encoded.size < bestCandidate.size) bestCandidate = encoded;
+      if (encoded.size <= targetBytes) break;
+    }
+
+    if (bestCandidate) {
+      const createFile = adapters.createFile ?? browserAdapters.createFile;
+      return createFile(bestCandidate, jpegName(file));
+    }
+  } catch {
+    if (originalIsSafe) return file;
+    throw compressionFailure();
+  } finally {
+    decoded?.close?.();
+  }
+
+  if (originalIsSafe) return file;
+  throw compressionFailure();
+}

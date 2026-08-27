@@ -23,7 +23,7 @@ export default defineConfig(async () => {
       }),
     ],
     test: {
-      include: ["test/**/*.test.ts"],
+      include: ["test/**/*.test.{ts,js}"],
       setupFiles: ["./test/apply-migrations.ts"],
     },
   };
