@@ -425,9 +425,16 @@ describe("worker", () => {
         .bind(assignment.id)
         .first<{ content: string; due_at: number }>(),
     ).toEqual({ content: "完成第 1 页练习", due_at: assignment.dueAt });
+
+    const missing = await api("/api/admin/assignments/999999", {
+      method: "PATCH",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ content: "不存在" }),
+    });
+    expect(missing.status).toBe(404);
   });
 
-  it("repairs zero legacy lifecycle timestamps when assignments are listed", async () => {
+  it("renders zero legacy lifecycle timestamps from updatedAt without mutating the row", async () => {
     const adminCookie = await loginAdmin();
     const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
     const updatedAt = Date.now() - 10_000;
@@ -444,13 +451,34 @@ describe("worker", () => {
       .run();
 
     const response = await api("/api/assignments", { headers: { cookie: adminCookie } });
+    const body = await response.json<{ assignments: Array<{ id: number; statusChangedAt: number }> }>();
 
     expect(response.status).toBe(200);
+    expect(body.assignments).toContainEqual(
+      expect.objectContaining({ id: assignment!.id, statusChangedAt: updatedAt }),
+    );
     expect(
       await env.DB.prepare("SELECT status_changed_at FROM assignments WHERE id = ?")
         .bind(assignment!.id)
         .first("status_changed_at"),
-    ).toBe(updatedAt);
+    ).toBe(0);
+  });
+
+  it("updates only the supplied assignment fields", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+
+    const edit = await api(`/api/admin/assignments/${assignment.id}`, {
+      method: "PATCH",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ content: "只改内容" }),
+    });
+
+    expect(edit.status).toBe(200);
+    expect(await edit.json<{ assignment: { content: string; dueAt: number } }>()).toEqual({
+      assignment: expect.objectContaining({ content: "只改内容", dueAt: assignment.dueAt }),
+    });
   });
 
   it("keeps withdrawn and archived assignments hidden from students regardless of scope", async () => {

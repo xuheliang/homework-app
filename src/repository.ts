@@ -99,7 +99,7 @@ function assignmentView(row: AssignmentRow): AssignmentView {
     updatedAt: row.updated_at,
     status: row.status,
     archivedFromStatus: row.archived_from_status,
-    statusChangedAt: row.status_changed_at,
+    statusChangedAt: row.status_changed_at === 0 ? row.updated_at : row.status_changed_at,
     ...(total === undefined ? {} : { total }),
     ...(submitted === undefined ? {} : { submitted, missing: total! - submitted }),
     ...(row.submission_id === undefined
@@ -156,18 +156,10 @@ export async function createAssignmentRecord(
   return assignmentView(inserted);
 }
 
-async function backfillLegacyAssignmentStatusChangeTimes(db: D1Database): Promise<void> {
-  // Repairs rows inserted by Workers deployed after migration 0002 but before lifecycle writes.
-  await db.prepare(
-    "UPDATE assignments SET status_changed_at = updated_at WHERE status_changed_at = 0",
-  ).run();
-}
-
 export async function listAdminAssignments(
   db: D1Database,
   scope: AssignmentScope = "current",
 ): Promise<AssignmentView[]> {
-  await backfillLegacyAssignmentStatusChangeTimes(db);
   const statusFilter = scope === "archived"
     ? "a.status = 'archived'"
     : "a.status IN ('published', 'withdrawn')";
@@ -190,7 +182,6 @@ export async function listStudentAssignments(
   db: D1Database,
   studentId: number,
 ): Promise<AssignmentView[]> {
-  await backfillLegacyAssignmentStatusChangeTimes(db);
   const result = await db.prepare(
     `SELECT a.id, a.content, a.due_at, a.created_at, a.updated_at,
             a.status, a.archived_from_status, a.status_changed_at,
@@ -267,36 +258,46 @@ export async function updateAssignmentRecord(
   assignmentId: number,
   values: { content?: string; dueAt?: number },
 ): Promise<AssignmentUpdateResult> {
-  const current = await db.prepare(
-    `SELECT id, content, due_at, created_at, updated_at,
-            status, archived_from_status, status_changed_at
-       FROM assignments WHERE id = ?`,
-  )
-    .bind(assignmentId)
-    .first<AssignmentRow>();
-  if (!current) return "NOT_FOUND";
-  if (current.status === "archived") return "INVALID_STATE";
-  const content = values.content ?? current.content;
-  const dueAt = values.dueAt ?? current.due_at;
   const updatedAt = Date.now();
-  const updated = await db.prepare(
-    `UPDATE assignments
-        SET content = ?, due_at = ?, updated_at = ?
+  const fields = ["updated_at = ?"];
+  const bindings: Array<string | number> = [updatedAt];
+  if (values.content !== undefined) {
+    fields.unshift("content = ?");
+    bindings.unshift(values.content);
+  }
+  if (values.dueAt !== undefined) {
+    fields.unshift("due_at = ?");
+    bindings.unshift(values.dueAt);
+  }
+  bindings.push(assignmentId);
+
+  const [assignmentUpdate] = await db.batch<AssignmentRow>([
+    db.prepare(
+      `UPDATE assignments
+        SET ${fields.join(", ")}
       WHERE id = ? AND status IN ('published', 'withdrawn')
       RETURNING id, content, due_at, created_at, updated_at,
                 status, archived_from_status, status_changed_at`,
-  )
-    .bind(content, dueAt, updatedAt, assignmentId)
-    .first<AssignmentRow>();
+    ).bind(...bindings),
+    db.prepare(
+      `UPDATE submissions
+          SET is_late = CASE WHEN submitted_at > (
+            SELECT due_at FROM assignments WHERE id = ?
+          ) THEN 1 ELSE 0 END
+        WHERE assignment_id = ?
+          AND EXISTS (
+            SELECT 1 FROM assignments
+             WHERE id = ? AND status IN ('published', 'withdrawn')
+          )`,
+    ).bind(assignmentId, assignmentId, assignmentId),
+  ]);
+  const updated = assignmentUpdate.results[0];
   if (!updated) {
     const existing = await db.prepare("SELECT id FROM assignments WHERE id = ?")
       .bind(assignmentId)
       .first<{ id: number }>();
     return existing ? "INVALID_STATE" : "NOT_FOUND";
   }
-  await db.prepare(
-    "UPDATE submissions SET is_late = CASE WHEN submitted_at > ? THEN 1 ELSE 0 END WHERE assignment_id = ?",
-  ).bind(updated.due_at, assignmentId).run();
   return assignmentView(updated);
 }
 
