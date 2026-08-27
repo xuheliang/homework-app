@@ -134,11 +134,11 @@ export async function createAssignmentRecord(
   }
   const now = Date.now();
   const inserted = await db.prepare(
-    `INSERT INTO assignments (content, due_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?) RETURNING id, content, due_at, created_at, updated_at,
+    `INSERT INTO assignments (content, due_at, created_at, updated_at, status_changed_at)
+     VALUES (?, ?, ?, ?, ?) RETURNING id, content, due_at, created_at, updated_at,
                                  status, archived_from_status, status_changed_at`,
   )
-    .bind(content, dueAt, now, now)
+    .bind(content, dueAt, now, now, now)
     .first<AssignmentRow>();
   if (!inserted) throw new Error("ASSIGNMENT_INSERT_FAILED");
   try {
@@ -156,10 +156,18 @@ export async function createAssignmentRecord(
   return assignmentView(inserted);
 }
 
+async function backfillLegacyAssignmentStatusChangeTimes(db: D1Database): Promise<void> {
+  // Repairs rows inserted by Workers deployed after migration 0002 but before lifecycle writes.
+  await db.prepare(
+    "UPDATE assignments SET status_changed_at = updated_at WHERE status_changed_at = 0",
+  ).run();
+}
+
 export async function listAdminAssignments(
   db: D1Database,
   scope: AssignmentScope = "current",
 ): Promise<AssignmentView[]> {
+  await backfillLegacyAssignmentStatusChangeTimes(db);
   const statusFilter = scope === "archived"
     ? "a.status = 'archived'"
     : "a.status IN ('published', 'withdrawn')";
@@ -182,6 +190,7 @@ export async function listStudentAssignments(
   db: D1Database,
   studentId: number,
 ): Promise<AssignmentView[]> {
+  await backfillLegacyAssignmentStatusChangeTimes(db);
   const result = await db.prepare(
     `SELECT a.id, a.content, a.due_at, a.created_at, a.updated_at,
             a.status, a.archived_from_status, a.status_changed_at,
@@ -270,14 +279,25 @@ export async function updateAssignmentRecord(
   const content = values.content ?? current.content;
   const dueAt = values.dueAt ?? current.due_at;
   const updatedAt = Date.now();
-  await db.batch([
-    db.prepare("UPDATE assignments SET content = ?, due_at = ?, updated_at = ? WHERE id = ?")
-      .bind(content, dueAt, updatedAt, assignmentId),
-    db.prepare(
-      "UPDATE submissions SET is_late = CASE WHEN submitted_at > ? THEN 1 ELSE 0 END WHERE assignment_id = ?",
-    ).bind(dueAt, assignmentId),
-  ]);
-  return { ...assignmentView(current), content, dueAt, updatedAt };
+  const updated = await db.prepare(
+    `UPDATE assignments
+        SET content = ?, due_at = ?, updated_at = ?
+      WHERE id = ? AND status IN ('published', 'withdrawn')
+      RETURNING id, content, due_at, created_at, updated_at,
+                status, archived_from_status, status_changed_at`,
+  )
+    .bind(content, dueAt, updatedAt, assignmentId)
+    .first<AssignmentRow>();
+  if (!updated) {
+    const existing = await db.prepare("SELECT id FROM assignments WHERE id = ?")
+      .bind(assignmentId)
+      .first<{ id: number }>();
+    return existing ? "INVALID_STATE" : "NOT_FOUND";
+  }
+  await db.prepare(
+    "UPDATE submissions SET is_late = CASE WHEN submitted_at > ? THEN 1 ELSE 0 END WHERE assignment_id = ?",
+  ).bind(updated.due_at, assignmentId).run();
+  return assignmentView(updated);
 }
 
 export async function transitionAssignment(

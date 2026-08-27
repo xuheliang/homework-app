@@ -65,7 +65,9 @@ async function createAssignment(
     body: JSON.stringify({ content: "完成第 1 页练习", dueAt, studentIds }),
   });
   expect(response.status).toBe(201);
-  return (await response.json<{ assignment: { id: number; dueAt: number } }>()).assignment;
+  return (await response.json<{
+    assignment: { id: number; dueAt: number; createdAt: number; updatedAt: number; statusChangedAt: number };
+  }>()).assignment;
 }
 
 async function transitionAssignment(cookie: string, assignmentId: number, action: string) {
@@ -311,6 +313,9 @@ describe("worker", () => {
       .all<{ student_id: number }>();
 
     expect(assignment.dueAt).toBe(Date.parse(dueAt));
+    expect(assignment.statusChangedAt).toBeGreaterThan(0);
+    expect(assignment.statusChangedAt).toBe(assignment.createdAt);
+    expect(assignment.statusChangedAt).toBe(assignment.updatedAt);
     expect(targets.results.map((row) => row.student_id)).toEqual([students[0].id]);
   });
 
@@ -372,6 +377,18 @@ describe("worker", () => {
       .assignment).toMatchObject({ status: "withdrawn", archivedFromStatus: null });
   });
 
+  it("unarchives an assignment back to its published status", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+
+    expect((await transitionAssignment(adminCookie, assignment.id, "archive")).status).toBe(200);
+    const unarchived = await transitionAssignment(adminCookie, assignment.id, "unarchive");
+
+    expect((await unarchived.json<{ assignment: { status: string; archivedFromStatus: unknown } }>())
+      .assignment).toMatchObject({ status: "published", archivedFromStatus: null });
+  });
+
   it("lists archived assignments separately for administrators", async () => {
     const adminCookie = await loginAdmin();
     const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
@@ -403,6 +420,37 @@ describe("worker", () => {
 
     expect(invalidTransition.status).toBe(409);
     expect(edit.status).toBe(409);
+    expect(
+      await env.DB.prepare("SELECT content, due_at FROM assignments WHERE id = ?")
+        .bind(assignment.id)
+        .first<{ content: string; due_at: number }>(),
+    ).toEqual({ content: "完成第 1 页练习", due_at: assignment.dueAt });
+  });
+
+  it("repairs zero legacy lifecycle timestamps when assignments are listed", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const updatedAt = Date.now() - 10_000;
+    const assignment = await env.DB.prepare(
+      `INSERT INTO assignments (content, due_at, created_at, updated_at, status_changed_at)
+       VALUES (?, ?, ?, ?, 0) RETURNING id`,
+    )
+      .bind("旧作业", updatedAt + 3_600_000, updatedAt - 1_000, updatedAt)
+      .first<{ id: number }>();
+    await env.DB.prepare(
+      "INSERT INTO assignment_targets (assignment_id, student_id, created_at) VALUES (?, ?, ?)",
+    )
+      .bind(assignment!.id, student.id, updatedAt)
+      .run();
+
+    const response = await api("/api/assignments", { headers: { cookie: adminCookie } });
+
+    expect(response.status).toBe(200);
+    expect(
+      await env.DB.prepare("SELECT status_changed_at FROM assignments WHERE id = ?")
+        .bind(assignment!.id)
+        .first("status_changed_at"),
+    ).toBe(updatedAt);
   });
 
   it("keeps withdrawn and archived assignments hidden from students regardless of scope", async () => {
