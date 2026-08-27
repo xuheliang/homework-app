@@ -203,3 +203,14 @@ export function createAssignmentActionLock() {
     },
   };
 }
+
+export function createControlOperationTokens() {
+  const tokens = new WeakMap();
+  let epoch = 0;
+  return {
+    begin(control) { const token = ++epoch; tokens.set(control, token); return token; },
+    isCurrent(control, token) { return tokens.get(control) === token; },
+    clear(control, token) { if (tokens.get(control) === token) tokens.delete(control); },
+    reset(controls) { for (const control of controls) tokens.delete(control); },
+  };
+}

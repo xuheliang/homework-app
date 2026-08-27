@@ -13,6 +13,7 @@ const {
   createAdminAssignmentScopeState,
   createAdminMutationCoordinator,
   createAssignmentActionLock,
+  createControlOperationTokens,
   deleteConfirmations,
   runTicketedAdminMutation,
   shouldApplyAdminActionEffect,
@@ -125,6 +126,21 @@ describe("admin scope controller", () => {
 });
 
 describe("admin mutation coordinator", () => {
+  it("does not send a queued old-session mutation while a fresh coordinator starts independently", async () => {
+    const old = createAdminMutationCoordinator();
+    let release;
+    const first = old.enqueue({ mutate: () => new Promise((resolve) => { release = resolve; }), isCurrent: () => true, finalize: () => {}, refresh: async () => {} });
+    let oldCurrent = false;
+    const queued = old.enqueue({ mutate: async () => { throw new Error("must not run"); }, isCurrent: () => oldCurrent, finalize: () => {}, refresh: async () => {} });
+    const fresh = createAdminMutationCoordinator();
+    let freshRan = false;
+    const next = fresh.enqueue({ mutate: async () => { freshRan = true; }, isCurrent: () => true, finalize: () => {}, refresh: async () => {} });
+    await next;
+    release();
+    expect((await queued).kind).toBe("stale");
+    await first;
+    expect(freshRan).toBe(true);
+  });
   it("serializes delayed mutations so the last successful mutation is refreshed", async () => {
     expect(createAdminMutationCoordinator).toBeTypeOf("function");
     const coordinator = createAdminMutationCoordinator();
@@ -174,6 +190,19 @@ describe("admin mutation coordinator", () => {
 });
 
 describe("assignment action requests", () => {
+  it("isolates a new control operation from an old session finalizer", () => {
+    const tokens = createControlOperationTokens();
+    const control = {};
+    const oldToken = tokens.begin(control);
+    tokens.reset([control]);
+    const newToken = tokens.begin(control);
+    expect(tokens.isCurrent(control, oldToken)).toBe(false);
+    expect(tokens.isCurrent(control, newToken)).toBe(true);
+    tokens.clear(control, oldToken);
+    expect(tokens.isCurrent(control, newToken)).toBe(true);
+    tokens.clear(control, newToken);
+    expect(tokens.isCurrent(control, newToken)).toBe(false);
+  });
   it("builds the lifecycle PATCH request actually sent by the UI", () => {
     expect(assignmentActionRequest).toBeTypeOf("function");
     expect(assignmentActionRequest(41, "withdraw")).toEqual({

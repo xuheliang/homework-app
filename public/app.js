@@ -9,6 +9,7 @@ import {
   createAdminMutationCoordinator,
   createAdminScopeController,
   createAssignmentActionLock,
+  createControlOperationTokens,
   deleteConfirmations,
   shouldApplyAdminActionEffect,
 } from "./assignment-ui.js";
@@ -23,6 +24,7 @@ const adminScopeController = createAdminScopeController();
 const adminAssignmentScopeState = createAdminAssignmentScopeState();
 let adminMutationCoordinator = createAdminMutationCoordinator();
 const assignmentActionLock = createAssignmentActionLock();
+const adminControlTokens = createControlOperationTokens();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
 
@@ -127,7 +129,9 @@ function startAuthTransition() {
   studentLoadGeneration.next();
   adminScopeController.reset();
   adminMutationCoordinator = createAdminMutationCoordinator();
-  $$("#admin-view button").forEach((button) => {
+  const adminControls = $$("#admin-view button");
+  adminControlTokens.reset(adminControls);
+  adminControls.forEach((button) => {
     if (button.dataset.label) setBusy(button, false);
     button.disabled = false;
   });
@@ -254,12 +258,16 @@ function runAdminBusinessMutation({ authEpoch, mutate, finalize }) {
 
 async function executeAdminBusinessMutation({ button, mutate, onMutationSuccess, successMessage }) {
   const authEpoch = authGeneration.current();
+  const controlToken = button ? adminControlTokens.begin(button) : null;
   if (button) setBusy(button, true);
   const outcome = await adminMutationCoordinator.enqueue({
     mutate,
     isCurrent: () => isAdminSessionCurrent(authEpoch),
     finalize: ({ current }) => {
-      if (current && button?.isConnected) setBusy(button, false);
+      if (current && button?.isConnected && adminControlTokens.isCurrent(button, controlToken)) {
+        setBusy(button, false);
+        adminControlTokens.clear(button, controlToken);
+      }
     },
     onMutationSuccess,
     refresh: () => reloadAdminAfterMutation(authEpoch),
@@ -605,6 +613,7 @@ async function handleAssignmentAction(button) {
 
   const authEpoch = authGeneration.current();
   const originScope = adminScopeController.scope;
+  const controlToken = adminControlTokens.begin(button);
   button.dataset.busy = "true";
   setBusy(button, true);
   const outcome = await runAdminBusinessMutation({
@@ -612,9 +621,10 @@ async function handleAssignmentAction(button) {
     mutate: () => api(request.path, request.options),
     finalize: ({ current }) => {
       assignmentActionLock.release(assignment.id);
-      if (current && button.isConnected) {
+      if (current && button.isConnected && adminControlTokens.isCurrent(button, controlToken)) {
         setBusy(button, false);
         button.dataset.busy = "";
+        adminControlTokens.clear(button, controlToken);
       }
     },
   });
@@ -689,6 +699,7 @@ async function saveDueTime(button) {
   if (!input.value) return toast("请选择完成时间", true);
   const authEpoch = authGeneration.current();
   const originScope = adminScopeController.scope;
+  const controlToken = adminControlTokens.begin(button);
   setBusy(button, true);
   const outcome = await runAdminBusinessMutation({
     authEpoch,
@@ -698,7 +709,10 @@ async function saveDueTime(button) {
       body: JSON.stringify({ dueAt: new Date(input.value).toISOString() }),
     }),
     finalize: ({ current }) => {
-      if (current && button.isConnected) setBusy(button, false);
+      if (current && button.isConnected && adminControlTokens.isCurrent(button, controlToken)) {
+        setBusy(button, false);
+        adminControlTokens.clear(button, controlToken);
+      }
     },
   });
   if (outcome.kind === "mutation_error" && isAdminScopeCurrent(authEpoch, originScope)) {
