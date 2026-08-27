@@ -34,6 +34,7 @@ import {
   listStudentAssignments,
   listStudents,
   saveSubmissionWithImages,
+  SubmissionNotEligibleError,
   submissionImageById,
   submissionById,
   submissionKeysForStudent,
@@ -347,17 +348,24 @@ async function submitImage(
   })));
 
   const submittedAt = Date.now();
-  const submission = await runWithImageCleanupOnError(
-    env.SUBMISSIONS,
-    newImages.map((image) => image.objectKey),
-    () => saveSubmissionWithImages(env.DB, {
-      assignmentId,
-      studentId: session.studentId!,
-      images: newImages,
-      submittedAt,
-      isLate: submittedAt > assignment.dueAt,
-    }),
-  );
+  let submission;
+  try {
+    submission = await runWithImageCleanupOnError(
+      env.SUBMISSIONS,
+      newImages.map((image) => image.objectKey),
+      () => saveSubmissionWithImages(env.DB, {
+        assignmentId,
+        studentId: session.studentId!,
+        images: newImages,
+        submittedAt,
+      }),
+    );
+  } catch (error) {
+    if (error instanceof SubmissionNotEligibleError) {
+      throw new ApiError(409, "当前作业不接受提交");
+    }
+    throw error;
+  }
   try {
     await deleteImages(env.SUBMISSIONS, submission.obsoleteObjectKeys);
   } catch {

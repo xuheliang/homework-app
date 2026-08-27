@@ -1,5 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
+import { saveSubmissionWithImages, targetAssignment } from "../src/repository";
 
 const baseUrl = "https://example.com";
 
@@ -876,5 +877,97 @@ describe("worker", () => {
     });
 
     expect(response.status).toBe(409);
+  });
+
+  it("does not mutate a submission when eligibility is withdrawn after preflight", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const previous = await saveSubmissionWithImages(env.DB, {
+      assignmentId: assignment.id,
+      studentId: student.id,
+      images: [{ objectKey: "existing/key.png", contentType: "image/png", fileSize: 1 }],
+      submittedAt: Date.now(),
+    });
+    expect(await targetAssignment(env.DB, assignment.id, student.id)).not.toBeNull();
+    await env.DB.prepare("UPDATE assignments SET status = 'withdrawn' WHERE id = ?")
+      .bind(assignment.id)
+      .run();
+    const queuedBefore = await env.DB.prepare("SELECT COUNT(*) AS count FROM image_deletion_queue")
+      .first("count");
+
+    await expect(saveSubmissionWithImages(env.DB, {
+      assignmentId: assignment.id,
+      studentId: student.id,
+      images: [{ objectKey: "new/key.png", contentType: "image/png", fileSize: 1 }],
+      submittedAt: Date.now(),
+    })).rejects.toThrow("SUBMISSION_NOT_ELIGIBLE");
+
+    expect(await env.DB.prepare("SELECT object_key, version FROM submissions WHERE id = ?")
+      .bind(previous.id)
+      .first()).toMatchObject({ object_key: "existing/key.png", version: 1 });
+    expect(await env.DB.prepare("SELECT object_key FROM submission_images WHERE submission_id = ?")
+      .bind(previous.id)
+      .first("object_key")).toBe("existing/key.png");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM image_deletion_queue")
+      .first("count")).toBe(queuedBefore);
+  });
+
+  it("cleans newly written KV data and returns 409 when withdrawn during an upload", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const cookie = await loginStudent(student.loginName);
+    const store = env.SUBMISSIONS as unknown as { put: KVNamespace["put"] };
+    const originalPut = store.put.bind(env.SUBMISSIONS);
+    let withdrawn = false;
+    store.put = async (key, value, options) => {
+      await originalPut(key, value, options);
+      if (!withdrawn) {
+        withdrawn = true;
+        await env.DB.prepare("UPDATE assignments SET status = 'withdrawn' WHERE id = ?")
+          .bind(assignment.id)
+          .run();
+      }
+    };
+    try {
+      const response = await api(`/api/assignments/${assignment.id}/submission`, {
+        method: "POST",
+        headers: { cookie },
+        body: uploadImages([imageFile([1, 2, 3])]),
+      });
+
+      expect(response.status).toBe(409);
+      expect((await env.SUBMISSIONS.list()).keys).toHaveLength(0);
+      expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM submissions WHERE assignment_id = ?")
+        .bind(assignment.id)
+        .first("count")).toBe(0);
+    } finally {
+      store.put = originalPut;
+    }
+  });
+
+  it("uses the persisted deadline when it changes after preflight", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const submittedAt = Date.now();
+    const assignment = await createAssignment(
+      adminCookie,
+      [student.id],
+      new Date(submittedAt + 60_000).toISOString(),
+    );
+    expect((await targetAssignment(env.DB, assignment.id, student.id))?.dueAt).toBeGreaterThan(submittedAt);
+    await env.DB.prepare("UPDATE assignments SET due_at = ? WHERE id = ?")
+      .bind(submittedAt - 1, assignment.id)
+      .run();
+
+    const submission = await saveSubmissionWithImages(env.DB, {
+      assignmentId: assignment.id,
+      studentId: student.id,
+      images: [{ objectKey: "new/key.png", contentType: "image/png", fileSize: 1 }],
+      submittedAt,
+    });
+
+    expect(submission.isLate).toBe(true);
   });
 });

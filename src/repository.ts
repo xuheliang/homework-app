@@ -591,6 +591,12 @@ export async function existingSubmission(
   return submissionView(row, images.get(row.id) ?? []);
 }
 
+export class SubmissionNotEligibleError extends Error {
+  constructor() {
+    super("SUBMISSION_NOT_ELIGIBLE");
+  }
+}
+
 export async function saveSubmissionWithImages(
   db: D1Database,
   values: {
@@ -598,16 +604,34 @@ export async function saveSubmissionWithImages(
     studentId: number;
     images: Array<{ objectKey: string; contentType: string; fileSize: number }>;
     submittedAt: number;
-    isLate: boolean;
   },
 ): Promise<SubmissionView & { obsoleteObjectKeys: string[] }> {
-  const prior = await existingSubmission(db, values.assignmentId, values.studentId);
+  const prior = await db.prepare(
+    `SELECT object_key FROM submissions WHERE assignment_id = ? AND student_id = ?
+     UNION
+     SELECT i.object_key FROM submission_images i
+     JOIN submissions s ON s.id = i.submission_id
+     WHERE s.assignment_id = ? AND s.student_id = ?`,
+  ).bind(
+    values.assignmentId,
+    values.studentId,
+    values.assignmentId,
+    values.studentId,
+  ).all<{ object_key: string }>();
   const firstImage = values.images[0];
   if (!firstImage || values.images.length > 5) throw new Error("INVALID_SUBMISSION_IMAGES");
+  const eligible = `EXISTS (
+    SELECT 1 FROM assignments a
+    JOIN assignment_targets t ON t.assignment_id = a.id
+    WHERE a.id = ? AND t.student_id = ? AND a.status = 'published'
+  )`;
   const submission = db.prepare(
     `INSERT INTO submissions
       (assignment_id, student_id, object_key, content_type, file_size, version, submitted_at, is_late)
-     VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+     SELECT ?, ?, ?, ?, ?, 1, ?, CASE WHEN ? > a.due_at THEN 1 ELSE 0 END
+       FROM assignments a
+       JOIN assignment_targets t ON t.assignment_id = a.id
+      WHERE a.id = ? AND t.student_id = ? AND a.status = 'published'
      ON CONFLICT(assignment_id, student_id) DO UPDATE SET
        object_key = excluded.object_key,
        content_type = excluded.content_type,
@@ -625,22 +649,43 @@ export async function saveSubmissionWithImages(
       firstImage.contentType,
       firstImage.fileSize,
       values.submittedAt,
-      values.isLate ? 1 : 0,
+      values.submittedAt,
+      values.assignmentId,
+      values.studentId,
     );
   const submissionId = "(SELECT id FROM submissions WHERE assignment_id = ? AND student_id = ?)";
   const statements: D1PreparedStatement[] = [
-    submission,
     db.prepare(
       `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
-       SELECT object_key, ? FROM submission_images
-       WHERE submission_id = ${submissionId}`,
-    ).bind(values.submittedAt, values.assignmentId, values.studentId),
-    db.prepare(`DELETE FROM submission_images WHERE submission_id = ${submissionId}`)
-      .bind(values.assignmentId, values.studentId),
+       SELECT object_key, ? FROM submissions
+       WHERE assignment_id = ? AND student_id = ? AND ${eligible}`,
+    ).bind(
+      values.submittedAt,
+      values.assignmentId,
+      values.studentId,
+      values.assignmentId,
+      values.studentId,
+    ),
+    db.prepare(
+      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+       SELECT i.object_key, ? FROM submission_images i
+       JOIN submissions s ON s.id = i.submission_id
+       WHERE s.assignment_id = ? AND s.student_id = ? AND ${eligible}`,
+    ).bind(
+      values.submittedAt,
+      values.assignmentId,
+      values.studentId,
+      values.assignmentId,
+      values.studentId,
+    ),
+    submission,
+    db.prepare(`DELETE FROM submission_images
+                 WHERE submission_id = ${submissionId} AND ${eligible}`)
+      .bind(values.assignmentId, values.studentId, values.assignmentId, values.studentId),
     ...values.images.map((image, position) => db.prepare(
       `INSERT INTO submission_images
         (submission_id, object_key, content_type, file_size, position, created_at)
-       VALUES (${submissionId}, ?, ?, ?, ?, ?)
+       SELECT ${submissionId}, ?, ?, ?, ?, ? WHERE ${eligible}
        RETURNING id, submission_id, object_key, content_type, file_size, position, created_at`,
     ).bind(
       values.assignmentId,
@@ -650,15 +695,17 @@ export async function saveSubmissionWithImages(
       image.fileSize,
       position,
       values.submittedAt,
+      values.assignmentId,
+      values.studentId,
     )),
   ];
   const results = await db.batch<SubmissionRow | SubmissionImageRow>(statements);
-  const row = results[0].results[0] as SubmissionRow | undefined;
-  if (!row) throw new Error("SUBMISSION_SAVE_FAILED");
-  const imageResults = results.slice(3).map((result) => result.results[0] as SubmissionImageRow);
+  const row = results[2].results[0] as SubmissionRow | undefined;
+  if (!row) throw new SubmissionNotEligibleError();
+  const imageResults = results.slice(4).map((result) => result.results[0] as SubmissionImageRow);
   return {
     ...submissionView(row, imageResults.map(submissionImageView)),
-    obsoleteObjectKeys: prior?.images.map((image) => image.objectKey) ?? [],
+    obsoleteObjectKeys: prior.results.map((image) => image.object_key),
   };
 }
 
