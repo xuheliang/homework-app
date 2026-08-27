@@ -24,6 +24,15 @@ function sessionCookie(response: Response): string {
   return cookie!.split(";", 1)[0];
 }
 
+async function loginAdmin(): Promise<string> {
+  const response = await api("/api/login", {
+    method: "POST",
+    ...jsonBody({ name: "zouzou", password: "test-admin-secret" }),
+  });
+  expect(response.status).toBe(200);
+  return sessionCookie(response);
+}
+
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions"),
@@ -131,5 +140,116 @@ describe("worker", () => {
 
     expect(logout.status).toBe(204);
     expect(current.status).toBe(401);
+  });
+
+  it("bulk adds unique normalized student names", async () => {
+    const cookie = await loginAdmin();
+    const response = await api("/api/admin/students", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ names: [" ZhangSan ", "lisi", "ZHANGSAN"] }),
+    });
+
+    expect(response.status).toBe(201);
+    const body = await response.json<{
+      added: number;
+      duplicates: string[];
+      students: Array<{ loginName: string; displayName: string }>;
+    }>();
+    expect(body.added).toBe(2);
+    expect(body.duplicates).toEqual(["ZHANGSAN"]);
+    expect(body.students.map((student) => student.loginName)).toEqual(["lisi", "zhangsan"]);
+  });
+
+  it("rejects malformed student names", async () => {
+    const cookie = await loginAdmin();
+    const response = await api("/api/admin/students", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ names: ["valid", "not allowed!"] }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM students").first("count")).toBe(0);
+  });
+
+  it("lists active students for the administrator", async () => {
+    const cookie = await loginAdmin();
+    await env.DB.prepare(
+      "INSERT INTO students (login_name, display_name, active, created_at) VALUES (?, ?, 1, ?), (?, ?, 0, ?)",
+    )
+      .bind("lisi", "lisi", Date.now(), "hidden", "hidden", Date.now())
+      .run();
+
+    const response = await api("/api/admin/students", { headers: { cookie } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      students: [{ loginName: "lisi", displayName: "lisi" }],
+    });
+  });
+
+  it("denies roster access to students", async () => {
+    await env.DB.prepare(
+      "INSERT INTO students (login_name, display_name, active, created_at) VALUES (?, ?, 1, ?)",
+    )
+      .bind("lisi", "lisi", Date.now())
+      .run();
+    const login = await api("/api/login", {
+      method: "POST",
+      ...jsonBody({ name: "lisi" }),
+    });
+
+    const response = await api("/api/admin/students", {
+      headers: { cookie: sessionCookie(login) },
+    });
+    expect(response.status).toBe(403);
+  });
+
+  it("deletes one student and clears that student's sessions", async () => {
+    const adminCookie = await loginAdmin();
+    const inserted = await env.DB.prepare(
+      "INSERT INTO students (login_name, display_name, active, created_at) VALUES (?, ?, 1, ?) RETURNING id",
+    )
+      .bind("lisi", "lisi", Date.now())
+      .first<{ id: number }>();
+    const studentLogin = await api("/api/login", {
+      method: "POST",
+      ...jsonBody({ name: "lisi" }),
+    });
+    const studentCookie = sessionCookie(studentLogin);
+
+    const response = await api(`/api/admin/students/${inserted!.id}`, {
+      method: "DELETE",
+      headers: { cookie: adminCookie },
+    });
+    const current = await api("/api/me", { headers: { cookie: studentCookie } });
+
+    expect(response.status).toBe(204);
+    expect(current.status).toBe(401);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM students").first("count")).toBe(0);
+  });
+
+  it("clears all students only after explicit confirmation", async () => {
+    const cookie = await loginAdmin();
+    await env.DB.prepare(
+      "INSERT INTO students (login_name, display_name, active, created_at) VALUES (?, ?, 1, ?), (?, ?, 1, ?)",
+    )
+      .bind("zhangsan", "zhangsan", Date.now(), "lisi", "lisi", Date.now())
+      .run();
+
+    const denied = await api("/api/admin/students", {
+      method: "DELETE",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "no" }),
+    });
+    expect(denied.status).toBe(400);
+
+    const accepted = await api("/api/admin/students", {
+      method: "DELETE",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "CLEAR_ALL" }),
+    });
+    expect(accepted.status).toBe(204);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM students").first("count")).toBe(0);
   });
 });

@@ -5,6 +5,7 @@ import {
   isAllowedLoginName,
   normalizeLoginName,
   passwordMatches,
+  requireRole,
   requireSession,
   sessionCookie,
 } from "./auth";
@@ -15,6 +16,12 @@ import {
   readJsonObject,
   requireSameOrigin,
 } from "./http";
+import {
+  clearStudents,
+  deleteStudent,
+  listStudents,
+  submissionKeysForStudent,
+} from "./repository";
 
 async function login(request: Request, env: Env): Promise<Response> {
   requireSameOrigin(request);
@@ -62,6 +69,92 @@ async function logout(request: Request, env: Env): Promise<Response> {
   });
 }
 
+async function requireAdmin(request: Request, env: Env) {
+  return requireRole(await getSession(request, env), "admin");
+}
+
+async function addStudents(request: Request, env: Env): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const body = await readJsonObject(request);
+  if (!Array.isArray(body.names) || body.names.length === 0 || body.names.length > 100) {
+    throw new ApiError(400, "请提供 1 至 100 个学生姓名");
+  }
+
+  const unique = new Map<string, string>();
+  const duplicates: string[] = [];
+  for (const rawName of body.names) {
+    const displayName = typeof rawName === "string" ? rawName.trim() : "";
+    const loginName = normalizeLoginName(rawName);
+    if (!isAllowedLoginName(loginName) || loginName === "zouzou") {
+      throw new ApiError(400, `学生姓名格式无效：${displayName || "空值"}`);
+    }
+    if (unique.has(loginName)) {
+      duplicates.push(displayName);
+    } else {
+      unique.set(loginName, displayName);
+    }
+  }
+
+  const current = await listStudents(env.DB);
+  const existing = new Set(current.map((student) => student.loginName));
+  const additions = [...unique].filter(([loginName, displayName]) => {
+    if (!existing.has(loginName)) return true;
+    duplicates.push(displayName);
+    return false;
+  });
+  if (current.length + additions.length > 100) {
+    throw new ApiError(400, "学生人数不能超过 100 人");
+  }
+
+  const now = Date.now();
+  if (additions.length > 0) {
+    await env.DB.batch(
+      additions.map(([loginName, displayName]) =>
+        env.DB.prepare(
+          "INSERT INTO students (login_name, display_name, active, created_at) VALUES (?, ?, 1, ?)",
+        ).bind(loginName, displayName, now),
+      ),
+    );
+  }
+  return json(
+    { added: additions.length, duplicates, students: await listStudents(env.DB) },
+    201,
+  );
+}
+
+async function removeStudent(
+  request: Request,
+  env: Env,
+  studentIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const studentId = Number(studentIdText);
+  if (!Number.isInteger(studentId) || studentId <= 0) {
+    throw new ApiError(400, "学生编号无效");
+  }
+  const keys = await submissionKeysForStudent(env.DB, studentId);
+  if (keys.length > 0) await env.SUBMISSIONS.delete(keys);
+  if (!(await deleteStudent(env.DB, studentId))) {
+    throw new ApiError(404, "学生不存在");
+  }
+  return new Response(null, { status: 204 });
+}
+
+async function removeAllStudents(request: Request, env: Env): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const body = await readJsonObject(request);
+  if (body.confirm !== "CLEAR_ALL") {
+    throw new ApiError(400, "需要确认清空全部学生");
+  }
+  const keys = await submissionKeysForStudent(env.DB);
+  if (keys.length > 0) await env.SUBMISSIONS.delete(keys);
+  await clearStudents(env.DB);
+  return new Response(null, { status: 204 });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
@@ -78,6 +171,18 @@ export default {
       if (request.method === "GET" && url.pathname === "/api/me") {
         const session = requireSession(await getSession(request, env));
         return json({ user: { role: session.role, name: session.name } });
+      }
+      if (url.pathname === "/api/admin/students") {
+        if (request.method === "GET") {
+          await requireAdmin(request, env);
+          return json({ students: await listStudents(env.DB) });
+        }
+        if (request.method === "POST") return await addStudents(request, env);
+        if (request.method === "DELETE") return await removeAllStudents(request, env);
+      }
+      const studentDeleteMatch = url.pathname.match(/^\/api\/admin\/students\/(\d+)$/);
+      if (request.method === "DELETE" && studentDeleteMatch) {
+        return await removeStudent(request, env, studentDeleteMatch[1]);
       }
       if (url.pathname.startsWith("/api/")) {
         throw new ApiError(404, "接口不存在");
