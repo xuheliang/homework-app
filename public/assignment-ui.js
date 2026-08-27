@@ -82,8 +82,67 @@ export function createAdminScopeController(initialScope = "current") {
   };
 }
 
+export function createAdminAssignmentScopeState() {
+  let view = { scope: null, phase: "idle", assignments: [], error: null };
+  const normalizeScope = (scope) => scope === "archived" ? "archived" : "current";
+  return {
+    begin(scope) {
+      view = { scope: normalizeScope(scope), phase: "loading", assignments: [], error: null };
+      return this.snapshot();
+    },
+    succeed(scope, assignments) {
+      if (view.scope !== normalizeScope(scope)) return this.snapshot();
+      view = { scope: view.scope, phase: "ready", assignments: [...assignments], error: null };
+      return this.snapshot();
+    },
+    fail(scope, error) {
+      if (view.scope !== normalizeScope(scope)) return this.snapshot();
+      view = { scope: view.scope, phase: "error", assignments: [], error: String(error?.message ?? error ?? "加载失败") };
+      return this.snapshot();
+    },
+    snapshot() {
+      return { ...view, assignments: [...view.assignments] };
+    },
+  };
+}
+
 export function shouldApplyAdminActionEffect(controller, ticket) {
   return controller?.isCurrent(ticket) === true;
+}
+
+export function createAdminMutationCoordinator() {
+  let tail = Promise.resolve();
+  return {
+    enqueue({ mutate, isCurrent, finalize, onMutationSuccess, refresh }) {
+      const execute = async () => {
+        if (!isCurrent()) {
+          finalize({ current: false });
+          return { kind: "stale" };
+        }
+        let mutationError;
+        let mutation;
+        try {
+          mutation = await mutate();
+        } catch (error) {
+          mutationError = error;
+        }
+        const current = isCurrent();
+        finalize({ current });
+        if (!current) return { kind: "stale" };
+        if (mutationError) return { kind: "mutation_error", error: mutationError };
+        onMutationSuccess?.(mutation);
+        try {
+          const refreshResult = await refresh();
+          return isCurrent() ? { kind: "success", mutation, refresh: refreshResult } : { kind: "stale" };
+        } catch (error) {
+          return isCurrent() ? { kind: "reload_error", mutation, error } : { kind: "stale" };
+        }
+      };
+      const scheduled = tail.then(execute, execute);
+      tail = scheduled.then(() => undefined, () => undefined);
+      return scheduled;
+    },
+  };
 }
 
 export async function runTicketedAdminMutation({ controller, ticket, mutate, finalize, reload }) {

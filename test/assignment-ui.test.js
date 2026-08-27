@@ -10,6 +10,8 @@ const {
   assignmentPresentation,
   actionsForStatus,
   createAdminScopeController,
+  createAdminAssignmentScopeState,
+  createAdminMutationCoordinator,
   createAssignmentActionLock,
   deleteConfirmations,
   runTicketedAdminMutation,
@@ -104,6 +106,71 @@ describe("admin scope controller", () => {
     expect(shouldApplyAdminActionEffect(controller, actionTicket)).toBe(false);
     expect(shouldApplyAdminActionEffect(controller, refreshTicket)).toBe(true);
   });
+
+  it("clears prior cards into a scoped error when a scope switch fails", () => {
+    expect(createAdminAssignmentScopeState).toBeTypeOf("function");
+    const view = createAdminAssignmentScopeState();
+    view.begin("current");
+    view.succeed("current", [{ id: 1, status: "published" }]);
+    view.begin("archived");
+    view.fail("archived", new Error("归档加载失败"));
+
+    expect(view.snapshot()).toMatchObject({
+      scope: "archived",
+      phase: "error",
+      assignments: [],
+      error: "归档加载失败",
+    });
+  });
+});
+
+describe("admin mutation coordinator", () => {
+  it("serializes delayed mutations so the last successful mutation is refreshed", async () => {
+    expect(createAdminMutationCoordinator).toBeTypeOf("function");
+    const coordinator = createAdminMutationCoordinator();
+    const events = [];
+    let releaseA;
+    let releaseB;
+    const first = coordinator.enqueue({
+      mutate: () => new Promise((resolve) => { releaseA = resolve; }),
+      isCurrent: () => true,
+      finalize: () => events.push("A:settle"),
+      refresh: async () => { events.push("A:refresh"); },
+    });
+    const second = coordinator.enqueue({
+      mutate: () => new Promise((resolve) => { releaseB = resolve; }),
+      isCurrent: () => true,
+      finalize: () => events.push("B:settle"),
+      refresh: async () => { events.push("B:refresh"); },
+    });
+
+    await Promise.resolve();
+    releaseA();
+    await first;
+    expect(events).toEqual(["A:settle", "A:refresh"]);
+    await Promise.resolve();
+    expect(releaseB).toBeTypeOf("function");
+    releaseB();
+    await second;
+
+    expect(events).toEqual(["A:settle", "A:refresh", "B:settle", "B:refresh"]);
+  });
+
+  it("refreshes the current scope after a mutation even when its original scope changed", async () => {
+    const coordinator = createAdminMutationCoordinator();
+    const controller = createAdminScopeController();
+    controller.beginLoad();
+    const refreshedScopes = [];
+    const result = await coordinator.enqueue({
+      mutate: async () => { controller.select("archived"); },
+      isCurrent: () => true,
+      finalize: () => undefined,
+      refresh: async () => { refreshedScopes.push(controller.scope); },
+    });
+
+    expect(result.kind).toBe("success");
+    expect(refreshedScopes).toEqual(["archived"]);
+  });
 });
 
 describe("assignment action requests", () => {
@@ -195,6 +262,10 @@ describe("teacher assignment integration", () => {
     expect(indexSource).toContain('data-scope="archived"');
     expect(appSource).toContain("createAdminScopeController");
     expect(appSource).toContain("adminScopeController");
+    expect(appSource).toContain("createAdminAssignmentScopeState");
+    expect(appSource).toContain("beginAdminAssignmentLoad(scope)");
+    expect(appSource).toContain("failAdminAssignmentLoad(scope, error)");
+    expect(appSource).toContain("createAdminMutationCoordinator");
   });
 
   it("renders policy-backed actions and confirms the exact permanent-delete payload", () => {
@@ -216,6 +287,7 @@ describe("teacher assignment integration", () => {
   it("wires the status dialog through the existing modal controls", () => {
     expect(indexSource).toContain('id="status-dialog"');
     expect(indexSource).toContain('id="dialog-content"');
+    expect(indexSource).toContain('aria-labelledby="dialog-title"');
     expect(appSource).toContain('const dialog = $("#status-dialog")');
   });
 });

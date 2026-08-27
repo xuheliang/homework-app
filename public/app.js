@@ -5,20 +5,23 @@ import {
   assignmentActionLabel,
   assignmentActionRequest,
   assignmentPresentation,
+  createAdminAssignmentScopeState,
+  createAdminMutationCoordinator,
   createAdminScopeController,
   createAssignmentActionLock,
   deleteConfirmations,
-  runTicketedAdminMutation,
   shouldApplyAdminActionEffect,
 } from "./assignment-ui.js";
 
-const state = { user: null, students: [], assignments: [], adminLoading: false };
+const state = { user: null, students: [], assignments: [] };
 const preparedImages = new WeakMap();
 const previewUrls = new WeakMap();
 const selectionVersions = new WeakMap();
 const authGeneration = createGenerationGate();
 const studentLoadGeneration = createGenerationGate();
 const adminScopeController = createAdminScopeController();
+const adminAssignmentScopeState = createAdminAssignmentScopeState();
+const adminMutationCoordinator = createAdminMutationCoordinator();
 const assignmentActionLock = createAssignmentActionLock();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
@@ -160,6 +163,7 @@ async function showApp(user) {
     $("#admin-view").hidden = false;
     $("#student-view").hidden = true;
     updateAssignmentScopeControls();
+    beginAdminAssignmentLoad(adminScopeController.scope, false);
     await loadAdmin(authEpoch);
   } else {
     $("#admin-view").hidden = true;
@@ -184,6 +188,12 @@ function isAdminScopeCurrent(authEpoch, scope) {
     && !$("#admin-view").hidden;
 }
 
+function isAdminSessionCurrent(authEpoch) {
+  return authGeneration.isCurrent(authEpoch)
+    && state.user?.role === "admin"
+    && !$("#admin-view").hidden;
+}
+
 function isAdminScopeResponseCurrent(authEpoch, ticket) {
   return isAdminScopeCurrent(authEpoch, ticket.scope)
     && shouldApplyAdminActionEffect(adminScopeController, ticket);
@@ -195,13 +205,69 @@ async function loadAdmin(authEpoch = authGeneration.current(), ticket = adminSco
     api(ticket.endpoint),
   ]);
   if (!isAdminScopeResponseCurrent(authEpoch, ticket)) return;
-  state.adminLoading = false;
+  const assignmentView = adminAssignmentScopeState.succeed(ticket.scope, assignments.assignments);
   state.students = students.students;
-  state.assignments = assignments.assignments;
+  state.assignments = assignmentView.assignments;
   renderAdminSummary();
   renderStudentTargets();
   renderStudentList();
   renderAdminAssignments();
+}
+
+function beginAdminAssignmentLoad(scope, render = true) {
+  const assignmentView = adminAssignmentScopeState.begin(scope);
+  state.assignments = assignmentView.assignments;
+  if (render) renderAdminAssignments();
+}
+
+function failAdminAssignmentLoad(scope, error) {
+  const assignmentView = adminAssignmentScopeState.fail(scope, error);
+  state.assignments = assignmentView.assignments;
+  renderAdminAssignments();
+}
+
+async function reloadAdminAfterMutation(authEpoch) {
+  const ticket = adminScopeController.beginLoad();
+  beginAdminAssignmentLoad(ticket.scope);
+  try {
+    await loadAdmin(authEpoch, ticket);
+    return { ticket };
+  } catch (error) {
+    if (isAdminScopeResponseCurrent(authEpoch, ticket)) failAdminAssignmentLoad(ticket.scope, error);
+    throw { error, ticket };
+  }
+}
+
+function runAdminBusinessMutation({ authEpoch, mutate, finalize }) {
+  return adminMutationCoordinator.enqueue({
+    mutate,
+    isCurrent: () => isAdminSessionCurrent(authEpoch),
+    finalize,
+    refresh: () => reloadAdminAfterMutation(authEpoch),
+  });
+}
+
+async function executeAdminBusinessMutation({ button, mutate, onMutationSuccess, successMessage }) {
+  const authEpoch = authGeneration.current();
+  if (button) setBusy(button, true);
+  const outcome = await adminMutationCoordinator.enqueue({
+    mutate,
+    isCurrent: () => isAdminSessionCurrent(authEpoch),
+    finalize: ({ current }) => {
+      if (current && button?.isConnected) setBusy(button, false);
+    },
+    onMutationSuccess,
+    refresh: () => reloadAdminAfterMutation(authEpoch),
+  });
+  const message = (mutation) => typeof successMessage === "function" ? successMessage(mutation) : successMessage;
+  if (outcome.kind === "mutation_error" && isAdminSessionCurrent(authEpoch)) {
+    toast(outcome.error.message, true);
+  } else if (outcome.kind === "reload_error" && isAdminScopeResponseCurrent(authEpoch, outcome.error.ticket)) {
+    toast(`${message(outcome.mutation)}，但刷新失败：${outcome.error.error.message}`, true);
+  } else if (outcome.kind === "success" && isAdminScopeResponseCurrent(authEpoch, outcome.refresh.ticket)) {
+    toast(message(outcome.mutation));
+  }
+  return outcome;
 }
 
 function renderAdminSummary() {
@@ -242,11 +308,20 @@ function renderStudentList() {
 
 function renderAdminAssignments() {
   const container = $("#admin-assignment-list");
-  if (state.adminLoading) {
+  const assignmentView = adminAssignmentScopeState.snapshot();
+  if (assignmentView.phase === "loading") {
     container.innerHTML = '<div class="empty-note">正在整理这个文件夹…</div>';
     return;
   }
-  if (state.assignments.length === 0) {
+  if (assignmentView.scope !== adminScopeController.scope) {
+    container.innerHTML = '<div class="empty-note">正在切换任务范围…</div>';
+    return;
+  }
+  if (assignmentView.phase === "error") {
+    container.innerHTML = `<div class="empty-note">${escapeHtml(assignmentView.error)}</div>`;
+    return;
+  }
+  if (assignmentView.assignments.length === 0) {
     container.innerHTML = adminScopeController.scope === "archived"
       ? '<div class="empty-note">归档夹里还没有任务。</div>'
       : '<div class="empty-note">还没有作业，从上面布置第一项吧。</div>';
@@ -524,27 +599,25 @@ async function handleAssignmentAction(button) {
   }
 
   const authEpoch = authGeneration.current();
-  const ticket = adminScopeController.current();
+  const originScope = adminScopeController.scope;
   button.dataset.busy = "true";
   setBusy(button, true);
-  const outcome = await runTicketedAdminMutation({
-    controller: adminScopeController,
-    ticket,
+  const outcome = await runAdminBusinessMutation({
+    authEpoch,
     mutate: () => api(request.path, request.options),
     finalize: ({ current }) => {
       assignmentActionLock.release(assignment.id);
-      if (current && isAdminScopeResponseCurrent(authEpoch, ticket) && button.isConnected) {
+      if (current && button.isConnected) {
         setBusy(button, false);
         button.dataset.busy = "";
       }
     },
-    reload: (reloadTicket) => loadAdmin(authEpoch, reloadTicket),
   });
-  if (outcome.kind === "mutation_error" && isAdminScopeResponseCurrent(authEpoch, ticket)) {
+  if (outcome.kind === "mutation_error" && isAdminScopeCurrent(authEpoch, originScope)) {
     toast(outcome.error.message, true);
-  } else if (outcome.kind === "reload_error" && isAdminScopeResponseCurrent(authEpoch, outcome.ticket)) {
-    toast(`操作已完成，但刷新失败：${outcome.error.message}`, true);
-  } else if (outcome.kind === "success" && isAdminScopeResponseCurrent(authEpoch, outcome.ticket)) {
+  } else if (outcome.kind === "reload_error" && isAdminScopeResponseCurrent(authEpoch, outcome.error.ticket)) {
+    toast(`操作已完成，但刷新失败：${outcome.error.error.message}`, true);
+  } else if (outcome.kind === "success" && isAdminScopeResponseCurrent(authEpoch, outcome.refresh.ticket)) {
     toast(action === "delete" ? "已永久删除归档任务" : `${assignmentActionLabel(action)}成功`);
   }
 }
@@ -610,39 +683,35 @@ async function saveDueTime(button) {
   const input = $(".due-edit", button.parentElement);
   if (!input.value) return toast("请选择完成时间", true);
   const authEpoch = authGeneration.current();
-  const ticket = adminScopeController.current();
+  const originScope = adminScopeController.scope;
   setBusy(button, true);
-  const outcome = await runTicketedAdminMutation({
-    controller: adminScopeController,
-    ticket,
+  const outcome = await runAdminBusinessMutation({
+    authEpoch,
     mutate: () => api(`/api/admin/assignments/${assignment.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ dueAt: new Date(input.value).toISOString() }),
     }),
     finalize: ({ current }) => {
-      if (current && isAdminScopeResponseCurrent(authEpoch, ticket) && button.isConnected) setBusy(button, false);
+      if (current && button.isConnected) setBusy(button, false);
     },
-    reload: (reloadTicket) => loadAdmin(authEpoch, reloadTicket),
   });
-  if (outcome.kind === "mutation_error" && isAdminScopeResponseCurrent(authEpoch, ticket)) {
+  if (outcome.kind === "mutation_error" && isAdminScopeCurrent(authEpoch, originScope)) {
     toast(outcome.error.message, true);
-  } else if (outcome.kind === "reload_error" && isAdminScopeResponseCurrent(authEpoch, outcome.ticket)) {
-    toast(`完成时间已更新，但刷新失败：${outcome.error.message}`, true);
-  } else if (outcome.kind === "success" && isAdminScopeResponseCurrent(authEpoch, outcome.ticket)) {
+  } else if (outcome.kind === "reload_error" && isAdminScopeResponseCurrent(authEpoch, outcome.error.ticket)) {
+    toast(`完成时间已更新，但刷新失败：${outcome.error.error.message}`, true);
+  } else if (outcome.kind === "success" && isAdminScopeResponseCurrent(authEpoch, outcome.refresh.ticket)) {
     toast("完成时间已更新，迟交状态已重新计算");
   }
 }
 
 async function deleteStudent(button) {
   if (!confirm(`确定移除“${button.dataset.name}”吗？该学生的提交记录和图片也会删除。`)) return;
-  try {
-    await api(`/api/admin/students/${button.dataset.id}`, { method: "DELETE" });
-    toast("学生已移除");
-    await loadAdmin();
-  } catch (error) {
-    toast(error.message, true);
-  }
+  await executeAdminBusinessMutation({
+    button,
+    mutate: () => api(`/api/admin/students/${button.dataset.id}`, { method: "DELETE" }),
+    successMessage: "学生已移除",
+  });
 }
 
 $("#login-name").addEventListener("input", (event) => {
@@ -704,14 +773,12 @@ $$(".assignment-scope-button").forEach((button) => {
     if (adminScopeController.scope === scope) return;
     const ticket = adminScopeController.select(scope);
     updateAssignmentScopeControls();
-    state.adminLoading = true;
-    renderAdminAssignments();
+    beginAdminAssignmentLoad(scope);
     try {
       await loadAdmin(authGeneration.current(), ticket);
     } catch (error) {
       if (isAdminScopeResponseCurrent(authGeneration.current(), ticket)) {
-        state.adminLoading = false;
-        renderAdminAssignments();
+        failAdminAssignmentLoad(scope, error);
         toast(error.message, true);
       }
     }
@@ -724,37 +791,32 @@ $("#student-form").addEventListener("submit", async (event) => {
   const raw = $("#student-names").value;
   const names = raw.split(/[\n,，]+/).map((name) => name.trim()).filter(Boolean);
   if (names.length === 0) return toast("请至少输入一个姓名", true);
-  setBusy(button, true);
-  try {
-    const result = await api("/api/admin/students", {
+  await executeAdminBusinessMutation({
+    button,
+    mutate: () => api("/api/admin/students", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ names }),
-    });
-    $("#student-names").value = "";
-    toast(result.duplicates.length ? `新增 ${result.added} 人，跳过 ${result.duplicates.length} 个重复姓名` : `已添加 ${result.added} 名学生`);
-    await loadAdmin();
-  } catch (error) {
-    toast(error.message, true);
-  } finally {
-    setBusy(button, false);
-  }
+    }),
+    onMutationSuccess: () => { $("#student-names").value = ""; },
+    successMessage: (result) => result.duplicates.length
+      ? `新增 ${result.added} 人，跳过 ${result.duplicates.length} 个重复姓名`
+      : `已添加 ${result.added} 名学生`,
+  });
 });
 
 $("#clear-students").addEventListener("click", async () => {
   if (!confirm("确定清空全部学生吗？所有提交记录和截图也会永久删除。")) return;
   if (!confirm("请再次确认：真的要清空全部学生？")) return;
-  try {
-    await api("/api/admin/students", {
+  await executeAdminBusinessMutation({
+    button: $("#clear-students"),
+    mutate: () => api("/api/admin/students", {
       method: "DELETE",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ confirm: "CLEAR_ALL" }),
-    });
-    toast("学生名单已清空");
-    await loadAdmin();
-  } catch (error) {
-    toast(error.message, true);
-  }
+    }),
+    successMessage: "学生名单已清空",
+  });
 });
 
 $("#assignment-form").addEventListener("submit", async (event) => {
@@ -763,9 +825,9 @@ $("#assignment-form").addEventListener("submit", async (event) => {
   const studentIds = $$("input[name=studentIds]:checked", event.currentTarget).map((input) => Number(input.value));
   if (studentIds.length === 0) return toast("请至少选择一名学生", true);
   const dueAt = $("#assignment-due").value;
-  setBusy(button, true);
-  try {
-    await api("/api/admin/assignments", {
+  await executeAdminBusinessMutation({
+    button,
+    mutate: () => api("/api/admin/assignments", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -773,16 +835,13 @@ $("#assignment-form").addEventListener("submit", async (event) => {
         dueAt: new Date(dueAt).toISOString(),
         studentIds,
       }),
-    });
-    $("#assignment-content").value = "";
-    $$("input[name=studentIds]:checked").forEach((input) => { input.checked = false; });
-    toast("作业已发布");
-    await loadAdmin();
-  } catch (error) {
-    toast(error.message, true);
-  } finally {
-    setBusy(button, false);
-  }
+    }),
+    onMutationSuccess: () => {
+      $("#assignment-content").value = "";
+      $$("input[name=studentIds]:checked").forEach((input) => { input.checked = false; });
+    },
+    successMessage: "作业已发布",
+  });
 });
 
 $("#toggle-all-students").addEventListener("click", () => {
@@ -795,15 +854,13 @@ $("#toggle-all-students").addEventListener("click", () => {
 $("#refresh-admin").addEventListener("click", async () => {
   const authEpoch = authGeneration.current();
   const ticket = adminScopeController.beginLoad();
-  state.adminLoading = true;
-  renderAdminAssignments();
+  beginAdminAssignmentLoad(ticket.scope);
   try {
     await loadAdmin(authEpoch, ticket);
     if (isAdminScopeResponseCurrent(authEpoch, ticket)) toast("已刷新");
   } catch (error) {
     if (isAdminScopeResponseCurrent(authEpoch, ticket)) {
-      state.adminLoading = false;
-      renderAdminAssignments();
+      failAdminAssignmentLoad(ticket.scope, error);
       toast(error.message, true);
     }
   }
