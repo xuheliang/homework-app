@@ -1,4 +1,9 @@
-import { compressImage, formatBytes, validateImageFiles } from "./image-tools.js";
+import {
+  compressImage,
+  formatBytes,
+  validateImageFiles,
+  validateImageTotalSize,
+} from "./image-tools.js";
 import { createAsyncLock, createGenerationGate, createSubmissionLock } from "./ui-state.js";
 import {
   assignmentActionConfirmation,
@@ -537,6 +542,7 @@ async function handleImageSelection(form) {
     for (const file of files) {
       compressed.push(await compressImage(file));
     }
+    validateImageTotalSize(compressed);
     if (selectionVersions.get(form) !== version) return;
     preparedImages.set(form, compressed);
     renderPreparedPreviews(form, compressed);

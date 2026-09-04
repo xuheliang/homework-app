@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MAX_IMAGE_BYTES,
   MAX_IMAGE_COUNT,
+  MAX_TOTAL_IMAGE_BYTES,
   TARGET_IMAGE_BYTES,
   browserAdapters,
   compressImage,
@@ -9,6 +10,7 @@ import {
   isAnimatedImageBytes,
   scaledDimensions,
   validateImageFiles,
+  validateImageTotalSize,
 } from "../public/image-tools.js";
 
 const MiB = 1024 * 1024;
@@ -74,6 +76,22 @@ describe("validateImageFiles", () => {
     [[image("large.jpg", MAX_IMAGE_BYTES + 1)], "单张图片不能超过 8 MiB"],
   ])("rejects invalid selections", (files, message) => {
     expect(() => validateImageFiles(files)).toThrow(message);
+  });
+});
+
+describe("validateImageTotalSize", () => {
+  it("accepts a prepared group at the five MiB boundary", () => {
+    expect(validateImageTotalSize([
+      image("one.jpg", 3 * 1024 * 1024),
+      image("two.jpg", 2 * 1024 * 1024),
+    ])).toBe(MAX_TOTAL_IMAGE_BYTES);
+  });
+
+  it("rejects a prepared group over five MiB", () => {
+    expect(() => validateImageTotalSize([
+      image("one.jpg", 3 * 1024 * 1024),
+      image("two.jpg", 2 * 1024 * 1024 + 1),
+    ])).toThrow("图片总大小不能超过 5 MiB");
   });
 });
 

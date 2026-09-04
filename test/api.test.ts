@@ -992,6 +992,25 @@ describe("worker", () => {
     expect((await env.SUBMISSIONS.list()).keys).toHaveLength(5);
   });
 
+  it("rejects an image group larger than five MiB", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const cookie = await loginStudent(student.loginName);
+
+    const response = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST",
+      headers: { cookie },
+      body: uploadImages([
+        new File([new Uint8Array(3 * 1024 * 1024)], "one.png", { type: "image/png" }),
+        new File([new Uint8Array(2 * 1024 * 1024 + 1)], "two.png", { type: "image/png" }),
+      ]),
+    });
+
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toEqual({ error: "图片总大小不能超过 5 MiB" });
+  });
+
   it("rejects zero and six images", async () => {
     const adminCookie = await loginAdmin();
     const [student] = await addTestStudents(adminCookie, ["zhangsan"]);

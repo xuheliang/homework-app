@@ -1,6 +1,7 @@
 export const MAX_IMAGE_COUNT = 5;
 export const TARGET_IMAGE_BYTES = 1024 * 1024;
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+export const MAX_TOTAL_IMAGE_BYTES = 5 * 1024 * 1024;
 export const SUPPORTED_IMAGE_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -27,6 +28,12 @@ export function validateImageFiles(files) {
     }
   }
   return selected;
+}
+
+export function validateImageTotalSize(files) {
+  const total = Array.from(files ?? []).reduce((sum, file) => sum + Number(file?.size ?? 0), 0);
+  if (total > MAX_TOTAL_IMAGE_BYTES) throw new Error("图片总大小不能超过 5 MiB");
+  return total;
 }
 
 export function scaledDimensions(width, height, maxDimension = 2000) {

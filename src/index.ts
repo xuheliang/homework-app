@@ -346,6 +346,7 @@ async function changeAssignmentState(
 
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES = 5 * 1024 * 1024;
 
 function imageExtension(contentType: string): string {
   return {
@@ -383,6 +384,9 @@ async function submitImage(
     if (!IMAGE_TYPES.has(image.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP 或 GIF 图片");
     if (image.size === 0) throw new ApiError(400, "图片不能为空");
     if (image.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
+  }
+  if (images.reduce((total, image) => total + image.size, 0) > MAX_TOTAL_IMAGE_BYTES) {
+    throw new ApiError(413, "图片总大小不能超过 5 MiB");
   }
   const newImages = await Promise.all(images.map(async (image) => ({
     objectKey: `submissions/${assignmentId}/${session.studentId}/${crypto.randomUUID()}.${imageExtension(image.type)}`,
