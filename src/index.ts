@@ -30,12 +30,15 @@ import {
   type AssignmentStateAction,
   clearStudents,
   createAssignmentRecord,
+  deleteSessionRecord,
   deleteArchivedAssignment,
   deleteStudent,
   discardReferencedQueuedImageKeys,
   listAdminAssignments,
   listStudentAssignments,
   listStudents,
+  findActiveStudent,
+  insertStudents,
   markImageDeletesFailed,
   markImageDeletesSucceeded,
   queuedImageKeys,
@@ -120,15 +123,11 @@ async function login(request: Request, env: Env): Promise<Response> {
     );
   }
 
-  const student = await env.DB.prepare(
-    "SELECT id, display_name FROM students WHERE login_name = ? AND active = 1",
-  )
-    .bind(loginName)
-    .first<{ id: number; display_name: string }>();
+  const student = await findActiveStudent(env.DB, loginName);
   if (!student) throw new ApiError(401, "姓名不在学生名单中");
-  const { token } = await createSession(env, "student", student.display_name, student.id);
+  const { token } = await createSession(env, "student", student.displayName, student.id);
   return json(
-    { user: { role: "student", name: student.display_name } },
+    { user: { role: "student", name: student.displayName } },
     200,
     { "set-cookie": sessionCookie(token) },
   );
@@ -138,9 +137,7 @@ async function logout(request: Request, env: Env): Promise<Response> {
   requireSameOrigin(request);
   const session = await getSession(request, env);
   if (session) {
-    await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?")
-      .bind(session.tokenHash)
-      .run();
+    await deleteSessionRecord(env.DB, session.tokenHash);
   }
   return new Response(null, {
     status: 204,
@@ -187,15 +184,11 @@ async function addStudents(request: Request, env: Env): Promise<Response> {
   }
 
   const now = Date.now();
-  if (additions.length > 0) {
-    await env.DB.batch(
-      additions.map(([loginName, displayName]) =>
-        env.DB.prepare(
-          "INSERT INTO students (login_name, display_name, active, created_at) VALUES (?, ?, 1, ?)",
-        ).bind(loginName, displayName, now),
-      ),
-    );
-  }
+  await insertStudents(
+    env.DB,
+    additions.map(([loginName, displayName]) => ({ loginName, displayName })),
+    now,
+  );
   return json(
     { added: additions.length, duplicates, students: await listStudents(env.DB) },
     201,

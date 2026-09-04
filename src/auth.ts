@@ -1,4 +1,6 @@
 import { ApiError, getCookie } from "./http";
+import type { HomeworkEnvironment } from "./platform";
+import { createSessionRecord, deleteSessionRecord, getSessionRecord } from "./repository";
 
 export type Role = "admin" | "student";
 
@@ -37,7 +39,7 @@ function randomToken(): string {
 }
 
 export async function createSession(
-  env: Env,
+  env: HomeworkEnvironment,
   role: Role,
   name: string,
   studentId: number | null,
@@ -46,13 +48,7 @@ export async function createSession(
   const tokenHash = await hashToken(token);
   const createdAt = Date.now();
   const expiresAt = createdAt + SESSION_SECONDS * 1000;
-  await env.DB.prepare(
-    `INSERT INTO sessions
-      (token_hash, role, subject_name, student_id, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(tokenHash, role, name, studentId, createdAt, expiresAt)
-    .run();
+  await createSessionRecord(env.DB, { tokenHash, role, name, studentId, expiresAt }, createdAt);
   return {
     token,
     session: { tokenHash, role, name, studentId, expiresAt },
@@ -67,33 +63,22 @@ export function expiredSessionCookie(): string {
   return `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 }
 
-export async function getSession(request: Request, env: Env): Promise<Session | null> {
+export async function getSession(request: Request, env: HomeworkEnvironment): Promise<Session | null> {
   const token = getCookie(request, SESSION_COOKIE);
   if (!token) return null;
   const tokenHash = await hashToken(token);
-  const row = await env.DB.prepare(
-    `SELECT token_hash, role, subject_name, student_id, expires_at
-       FROM sessions WHERE token_hash = ?`,
-  )
-    .bind(tokenHash)
-    .first<{
-      token_hash: string;
-      role: Role;
-      subject_name: string;
-      student_id: number | null;
-      expires_at: number;
-    }>();
+  const row = await getSessionRecord(env.DB, tokenHash);
   if (!row) return null;
-  if (row.expires_at <= Date.now()) {
-    await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(tokenHash).run();
+  if (row.expiresAt <= Date.now()) {
+    await deleteSessionRecord(env.DB, tokenHash);
     return null;
   }
   return {
-    tokenHash: row.token_hash,
+    tokenHash: row.tokenHash,
     role: row.role,
-    name: row.subject_name,
-    studentId: row.student_id,
-    expiresAt: row.expires_at,
+    name: row.name,
+    studentId: row.studentId,
+    expiresAt: row.expiresAt,
   };
 }
 

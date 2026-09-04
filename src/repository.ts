@@ -1,3 +1,5 @@
+import { isCloudBaseDatabase, type HomeworkDatabase } from "./platform";
+
 export interface StudentView {
   id: number;
   loginName: string;
@@ -12,7 +14,109 @@ interface StudentRow {
   created_at: number;
 }
 
-export async function listStudents(db: D1Database): Promise<StudentView[]> {
+export interface ActiveStudent {
+  id: number;
+  displayName: string;
+}
+
+export interface SessionRecord {
+  tokenHash: string;
+  role: "admin" | "student";
+  name: string;
+  studentId: number | null;
+  expiresAt: number;
+}
+
+export async function findActiveStudent(
+  db: HomeworkDatabase,
+  loginName: string,
+): Promise<ActiveStudent | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<ActiveStudent | null>("find_active_student", { loginName });
+  }
+  const row = await db.prepare(
+    "SELECT id, display_name FROM students WHERE login_name = ? AND active = 1",
+  ).bind(loginName).first<{ id: number; display_name: string }>();
+  return row ? { id: row.id, displayName: row.display_name } : null;
+}
+
+export async function insertStudents(
+  db: HomeworkDatabase,
+  students: Array<{ loginName: string; displayName: string }>,
+  createdAt: number,
+): Promise<void> {
+  if (students.length === 0) return;
+  if (isCloudBaseDatabase(db)) {
+    await db.call("insert_students", { students, createdAt });
+    return;
+  }
+  await db.batch(students.map(({ loginName, displayName }) => db.prepare(
+    "INSERT INTO students (login_name, display_name, active, created_at) VALUES (?, ?, 1, ?)",
+  ).bind(loginName, displayName, createdAt)));
+}
+
+export async function createSessionRecord(
+  db: HomeworkDatabase,
+  session: SessionRecord,
+  createdAt: number,
+): Promise<void> {
+  if (isCloudBaseDatabase(db)) {
+    await db.call("create_session", { ...session, createdAt });
+    return;
+  }
+  await db.prepare(
+    `INSERT INTO sessions
+      (token_hash, role, subject_name, student_id, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    session.tokenHash,
+    session.role,
+    session.name,
+    session.studentId,
+    createdAt,
+    session.expiresAt,
+  ).run();
+}
+
+export async function getSessionRecord(
+  db: HomeworkDatabase,
+  tokenHash: string,
+): Promise<SessionRecord | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<SessionRecord | null>("get_session", { tokenHash });
+  }
+  const row = await db.prepare(
+    `SELECT token_hash, role, subject_name, student_id, expires_at
+       FROM sessions WHERE token_hash = ?`,
+  ).bind(tokenHash).first<{
+    token_hash: string;
+    role: "admin" | "student";
+    subject_name: string;
+    student_id: number | null;
+    expires_at: number;
+  }>();
+  return row ? {
+    tokenHash: row.token_hash,
+    role: row.role,
+    name: row.subject_name,
+    studentId: row.student_id,
+    expiresAt: row.expires_at,
+  } : null;
+}
+
+export async function deleteSessionRecord(
+  db: HomeworkDatabase,
+  tokenHash: string,
+): Promise<void> {
+  if (isCloudBaseDatabase(db)) {
+    await db.call("delete_session", { tokenHash });
+    return;
+  }
+  await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(tokenHash).run();
+}
+
+export async function listStudents(db: HomeworkDatabase): Promise<StudentView[]> {
+  if (isCloudBaseDatabase(db)) return db.call<StudentView[]>("list_students");
   const result = await db.prepare(
     `SELECT id, login_name, display_name, created_at
        FROM students WHERE active = 1 ORDER BY login_name`,
@@ -51,15 +155,23 @@ async function queueImagesAndDeleteStudents(
   return results[2].meta.changes ?? 0;
 }
 
-export async function deleteStudent(db: D1Database, studentId: number): Promise<boolean> {
+export async function deleteStudent(db: HomeworkDatabase, studentId: number): Promise<boolean> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<boolean>("delete_student", { studentId, now: Date.now() });
+  }
   return (await queueImagesAndDeleteStudents(db, studentId)) > 0;
 }
 
-export async function clearStudents(db: D1Database): Promise<void> {
+export async function clearStudents(db: HomeworkDatabase): Promise<void> {
+  if (isCloudBaseDatabase(db)) {
+    await db.call("clear_students", { now: Date.now() });
+    return;
+  }
   await queueImagesAndDeleteStudents(db);
 }
 
-export async function queuedImageKeys(db: D1Database, limit = 50): Promise<string[]> {
+export async function queuedImageKeys(db: HomeworkDatabase, limit = 50): Promise<string[]> {
+  if (isCloudBaseDatabase(db)) return db.call<string[]>("queued_image_keys", { limit });
   const result = await db.prepare(
     `SELECT object_key FROM image_deletion_queue
       ORDER BY queued_at, object_key LIMIT ?`,
@@ -68,10 +180,13 @@ export async function queuedImageKeys(db: D1Database, limit = 50): Promise<strin
 }
 
 export async function discardReferencedQueuedImageKeys(
-  db: D1Database,
+  db: HomeworkDatabase,
   keys: string[],
 ): Promise<string[]> {
   if (keys.length === 0) return [];
+  if (isCloudBaseDatabase(db)) {
+    return db.call<string[]>("discard_referenced_queued_image_keys", { keys });
+  }
   const placeholders = keys.map(() => "?").join(",");
   const referenced = `(
     EXISTS (SELECT 1 FROM submissions s WHERE s.object_key = image_deletion_queue.object_key)
@@ -93,23 +208,35 @@ export async function discardReferencedQueuedImageKeys(
   return unreferenced.results.map((row) => row.object_key);
 }
 
-export async function queueImageDeletionKeys(db: D1Database, keys: string[]): Promise<void> {
+export async function queueImageDeletionKeys(db: HomeworkDatabase, keys: string[]): Promise<void> {
   if (keys.length === 0) return;
+  if (isCloudBaseDatabase(db)) {
+    await db.call("queue_image_deletion_keys", { keys, queuedAt: Date.now() });
+    return;
+  }
   const queuedAt = Date.now();
   await db.batch(keys.map((key) => db.prepare(
     `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at) VALUES (?, ?)`,
   ).bind(key, queuedAt)));
 }
 
-export async function markImageDeletesSucceeded(db: D1Database, keys: string[]): Promise<void> {
+export async function markImageDeletesSucceeded(db: HomeworkDatabase, keys: string[]): Promise<void> {
   if (keys.length === 0) return;
+  if (isCloudBaseDatabase(db)) {
+    await db.call("mark_image_deletes_succeeded", { keys });
+    return;
+  }
   await db.batch(keys.map((key) => db.prepare(
     "DELETE FROM image_deletion_queue WHERE object_key = ?",
   ).bind(key)));
 }
 
-export async function markImageDeletesFailed(db: D1Database, keys: string[]): Promise<void> {
+export async function markImageDeletesFailed(db: HomeworkDatabase, keys: string[]): Promise<void> {
   if (keys.length === 0) return;
+  if (isCloudBaseDatabase(db)) {
+    await db.call("mark_image_deletes_failed", { keys });
+    return;
+  }
   await db.batch(keys.map((key) => db.prepare(
     `UPDATE image_deletion_queue
         SET attempts = attempts + 1, last_error = 'KV_DELETE_FAILED'
@@ -193,11 +320,19 @@ function assignmentView(
 }
 
 export async function createAssignmentRecord(
-  db: D1Database,
+  db: HomeworkDatabase,
   content: string,
   dueAt: number,
   studentIds: number[],
 ): Promise<AssignmentView> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<AssignmentView>("create_assignment", {
+      content,
+      dueAt,
+      studentIds,
+      now: Date.now(),
+    });
+  }
   const placeholders = studentIds.map(() => "?").join(",");
   const active = await db.prepare(
     `SELECT id FROM students WHERE active = 1 AND id IN (${placeholders})`,
@@ -232,9 +367,12 @@ export async function createAssignmentRecord(
 }
 
 export async function listAdminAssignments(
-  db: D1Database,
+  db: HomeworkDatabase,
   scope: AssignmentScope = "current",
 ): Promise<AssignmentView[]> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<AssignmentView[]>("list_admin_assignments", { scope });
+  }
   const statusFilter = scope === "archived"
     ? "a.status = 'archived'"
     : "a.status IN ('published', 'withdrawn')";
@@ -254,9 +392,12 @@ export async function listAdminAssignments(
 }
 
 export async function listStudentAssignments(
-  db: D1Database,
+  db: HomeworkDatabase,
   studentId: number,
 ): Promise<AssignmentView[]> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<AssignmentView[]>("list_student_assignments", { studentId });
+  }
   const result = await db.prepare(
     `SELECT a.id, a.content, a.due_at, a.created_at, a.updated_at,
             a.status, a.archived_from_status, a.status_changed_at,
@@ -286,7 +427,19 @@ interface StatusRow {
   version: number | null;
 }
 
-export async function assignmentStatus(db: D1Database, assignmentId: number) {
+export async function assignmentStatus(db: HomeworkDatabase, assignmentId: number) {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<{
+      assignment: AssignmentView;
+      summary: { total: number; submitted: number; missing: number };
+      students: Array<{
+        id: number;
+        name: string;
+        status: string;
+        submission?: NonNullable<AssignmentView["submission"]>;
+      }>;
+    } | null>("assignment_status", { assignmentId });
+  }
   const assignment = await db.prepare(
     `SELECT id, content, due_at, created_at, updated_at,
             status, archived_from_status, status_changed_at
@@ -338,10 +491,17 @@ export async function assignmentStatus(db: D1Database, assignmentId: number) {
 export type AssignmentUpdateResult = "NOT_FOUND" | "INVALID_STATE" | AssignmentView;
 
 export async function updateAssignmentRecord(
-  db: D1Database,
+  db: HomeworkDatabase,
   assignmentId: number,
   values: { content?: string; dueAt?: number },
 ): Promise<AssignmentUpdateResult> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<AssignmentUpdateResult>("update_assignment", {
+      assignmentId,
+      ...values,
+      updatedAt: Date.now(),
+    });
+  }
   const updatedAt = Date.now();
   const fields = ["updated_at = ?"];
   const bindings: Array<string | number> = [updatedAt];
@@ -386,10 +546,17 @@ export async function updateAssignmentRecord(
 }
 
 export async function transitionAssignment(
-  db: D1Database,
+  db: HomeworkDatabase,
   assignmentId: number,
   action: AssignmentStateAction,
 ): Promise<"NOT_FOUND" | "INVALID_STATE" | AssignmentView> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<"NOT_FOUND" | "INVALID_STATE" | AssignmentView>("transition_assignment", {
+      assignmentId,
+      action,
+      now: Date.now(),
+    });
+  }
   const current = await db.prepare(
     `SELECT id, content, due_at, created_at, updated_at,
             status, archived_from_status, status_changed_at
@@ -433,9 +600,15 @@ export async function transitionAssignment(
 export type DeleteArchivedAssignmentResult = "NOT_FOUND" | "INVALID_STATE" | "DELETED";
 
 export async function deleteArchivedAssignment(
-  db: D1Database,
+  db: HomeworkDatabase,
   assignmentId: number,
 ): Promise<DeleteArchivedAssignmentResult> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<DeleteArchivedAssignmentResult>("delete_archived_assignment", {
+      assignmentId,
+      now: Date.now(),
+    });
+  }
   const now = Date.now();
   const [, , deleted] = await db.batch([
     db.prepare(
@@ -696,10 +869,16 @@ async function loadSubmissionImages(
 }
 
 export async function targetAssignment(
-  db: D1Database,
+  db: HomeworkDatabase,
   assignmentId: number,
   studentId: number,
 ): Promise<{ dueAt: number; status: AssignmentStatus } | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<{ dueAt: number; status: AssignmentStatus } | null>("target_assignment", {
+      assignmentId,
+      studentId,
+    });
+  }
   const row = await db.prepare(
     `SELECT a.due_at, a.status, a.archived_from_status, a.status_changed_at
        FROM assignments a
@@ -717,10 +896,13 @@ export async function targetAssignment(
 }
 
 export async function existingSubmission(
-  db: D1Database,
+  db: HomeworkDatabase,
   assignmentId: number,
   studentId: number,
 ): Promise<SubmissionView | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<SubmissionView | null>("existing_submission", { assignmentId, studentId });
+  }
   const row = await db.prepare(
     `SELECT id, assignment_id, student_id, object_key, content_type,
             file_size, version, submitted_at, is_late
@@ -741,7 +923,7 @@ export class SubmissionNotEligibleError extends Error {
 }
 
 export async function saveSubmissionWithImages(
-  db: D1Database,
+  db: HomeworkDatabase,
   values: {
     assignmentId: number;
     studentId: number;
@@ -749,6 +931,13 @@ export async function saveSubmissionWithImages(
     submittedAt: number;
   },
 ): Promise<SubmissionView & { obsoleteObjectKeys: string[] }> {
+  if (isCloudBaseDatabase(db)) {
+    const result = await db.call<
+      (SubmissionView & { obsoleteObjectKeys: string[] }) | "SUBMISSION_NOT_ELIGIBLE"
+    >("save_submission_with_images", values);
+    if (result === "SUBMISSION_NOT_ELIGIBLE") throw new SubmissionNotEligibleError();
+    return result;
+  }
   const prior = await db.prepare(
     `SELECT object_key FROM submissions WHERE assignment_id = ? AND student_id = ?
      UNION
@@ -853,9 +1042,12 @@ export async function saveSubmissionWithImages(
 }
 
 export async function submissionById(
-  db: D1Database,
+  db: HomeworkDatabase,
   submissionId: number,
 ): Promise<SubmissionView | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<SubmissionView | null>("submission_by_id", { submissionId });
+  }
   const row = await db.prepare(
     `SELECT id, assignment_id, student_id, object_key, content_type,
             file_size, version, submitted_at, is_late
@@ -870,9 +1062,15 @@ export async function submissionById(
 }
 
 export async function submissionImageById(
-  db: D1Database,
+  db: HomeworkDatabase,
   imageId: number,
 ): Promise<(SubmissionImageView & { studentId: number }) | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<(SubmissionImageView & { studentId: number }) | null>(
+      "submission_image_by_id",
+      { imageId },
+    );
+  }
   const statement = db.prepare(
     `SELECT i.id, i.submission_id, i.object_key, i.content_type, i.file_size, i.position, i.created_at,
             s.student_id
