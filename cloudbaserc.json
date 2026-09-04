@@ -1,0 +1,95 @@
+{
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
+  "version": "2.1",
+  "envId": "homeapp-d4gmpaq7289e0c8a8",
+  "region": "ap-shanghai",
+  "functionRoot": "./functions",
+  "functions": [
+    {
+      "name": "homework-api",
+      "description": "小小作业夹同源 API",
+      "type": "Event",
+      "runtime": "Nodejs20.19",
+      "handler": "index.main",
+      "timeout": 30,
+      "memorySize": 512,
+      "installDependency": true,
+      "isWaitInstall": true,
+      "envVariables": {
+        "ADMIN_PASSWORD": "{{env.ADMIN_PASSWORD}}",
+        "APP_TIME_ZONE": "Asia/Shanghai"
+      },
+      "ignore": [
+        "node_modules",
+        "*.ts"
+      ]
+    },
+    {
+      "name": "homework-cleanup",
+      "description": "清理已删除或已替换的作业图片",
+      "type": "Event",
+      "runtime": "Nodejs20.19",
+      "handler": "index.main",
+      "timeout": 30,
+      "memorySize": 256,
+      "installDependency": true,
+      "isWaitInstall": true,
+      "envVariables": {
+        "ADMIN_PASSWORD": "{{env.ADMIN_PASSWORD}}",
+        "APP_TIME_ZONE": "Asia/Shanghai"
+      },
+      "triggers": [
+        {
+          "name": "cleanup-every-15-minutes",
+          "type": "timer",
+          "config": "0 */15 * * * * *"
+        }
+      ],
+      "ignore": [
+        "node_modules",
+        "*.ts"
+      ]
+    }
+  ],
+  "hosting": [
+    {
+      "name": "homework-web",
+      "root": "./public",
+      "framework": "static",
+      "installCommand": "",
+      "buildCommand": "",
+      "outputDir": ".",
+      "deployPath": "/"
+    }
+  ],
+  "gateway": {
+    "routes": [
+      {
+        "path": "/api",
+        "target": "function:homework-api",
+        "accessType": "DIRECT",
+        "protocol": "HTTP_TO_HTTPS",
+        "enablePathTransmission": true,
+        "enableAuth": false,
+        "qpsPolicy": {
+          "qpsTotal": 100,
+          "qpsPerClient": {
+            "limitBy": "ClientIP",
+            "limitValue": 10
+          }
+        }
+      },
+      {
+        "path": "/",
+        "target": "hosting:homework-web",
+        "accessType": "DIRECT",
+        "protocol": "HTTP_TO_HTTPS",
+        "enableAuth": false
+      }
+    ]
+  },
+  "database": {
+    "type": "postgresql",
+    "migrations": "./cloudbase/migrations"
+  }
+}

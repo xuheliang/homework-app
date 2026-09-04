@@ -4,10 +4,9 @@
 
 ## 技术结构
 
-- Cloudflare Worker：同源 API 与权限检查
-- Workers Static Assets：HTML、CSS、JavaScript 手机端页面
-- D1：学生、作业、指定关系、会话、最新提交记录与图片元数据
-- Workers KV：私有保存作业图片，只能通过已登录的 Worker 接口读取
+- Cloudflare 版本：Worker + Static Assets + D1 + 私有 KV，作为现有可回退版本
+- 腾讯云版本：CloudBase 普通云函数 + HTTP 网关 + 静态托管 + PostgreSQL + 私有 PG 云存储
+- 两个平台复用同一套页面、权限检查和业务逻辑
 
 ## 本地运行
 
@@ -27,6 +26,22 @@ npx wrangler dev --var ADMIN_PASSWORD:你的本地测试密码
 npm run check
 npm run test:all
 ```
+
+腾讯云部署前还可运行 `npm run check:cloudbase`，生成两个云函数的部署文件。
+
+## 腾讯云 CloudBase 部署
+
+当前声明式配置指向 `homeapp-d4gmpaq7289e0c8a8`（上海）。第一次部署前，把 `.env.cloudbase.example` 中的管理员密码配置复制到不会提交 Git 的 `.env.local`，然后执行：
+
+```bash
+npm run check
+npm run check:cloudbase
+npx -y -p @cloudbase/cli@latest tcb validate
+npx -y -p @cloudbase/cli@latest tcb deploy --dry-run
+npx -y -p @cloudbase/cli@latest tcb deploy --yes
+```
+
+部署顺序由 CloudBase 处理：PostgreSQL 迁移、API 和定时清理函数、静态页面、HTTP 网关。`/api` 会完整透传给函数，其他路径由静态托管提供页面。默认域名适合当前测试使用；如用于长期公开服务，再绑定已备案的自定义域名。
 
 `npm run test:all` 是提交前的完整验证命令，会依次运行 Cloudflare Worker/Vitest 测试和 happy-dom 浏览器交互回归测试。`npm test` 保留为本地监听模式；`npm test -- --run` 只运行 Cloudflare 测试，并按设计排除专用 DOM 测试，不能替代完整验证。
 
