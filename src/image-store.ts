@@ -1,5 +1,7 @@
+import type { HomeworkImageStore } from "./platform";
+
 export async function putImage(
-  store: KVNamespace,
+  store: HomeworkImageStore,
   key: string,
   value: ArrayBuffer,
 ): Promise<void> {
@@ -7,7 +9,7 @@ export async function putImage(
 }
 
 export async function putImagesWithRollback(
-  store: KVNamespace,
+  store: HomeworkImageStore,
   images: Array<{ key: string; value: ArrayBuffer }>,
 ): Promise<void> {
   const written: string[] = [];
@@ -55,14 +57,14 @@ export function failedImageCleanupKeys(error: unknown): string[] {
 }
 
 export async function getImage(
-  store: KVNamespace,
+  store: HomeworkImageStore,
   key: string,
 ): Promise<ArrayBuffer | null> {
   return store.get(key, "arrayBuffer");
 }
 
 export async function deleteImages(
-  store: KVNamespace,
+  store: HomeworkImageStore,
   keys: string[],
 ): Promise<{ deleted: string[]; failed: string[] }> {
   const results = await Promise.allSettled(keys.map((key) => Promise.resolve().then(() => store.delete(key))));
@@ -76,14 +78,14 @@ export async function deleteImages(
 }
 
 export async function deleteImagesBestEffort(
-  store: KVNamespace,
+  store: HomeworkImageStore,
   keys: string[],
 ): Promise<void> {
   await deleteImages(store, keys);
 }
 
 export async function runWithImageCleanupOnError<T>(
-  store: KVNamespace,
+  store: HomeworkImageStore,
   keys: string[],
   operation: () => Promise<T>,
 ): Promise<T> {

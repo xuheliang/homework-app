@@ -48,6 +48,7 @@ import {
   transitionAssignment,
   updateAssignmentRecord,
 } from "./repository";
+import type { HomeworkEnvironment } from "./platform";
 
 export async function flushImageDeletionQueue(env: Env): Promise<void> {
   const queued = await queuedImageKeys(env.DB, 50);
@@ -492,8 +493,11 @@ async function readSubmissionImageByMetadataId(
   });
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+export async function handleRequest(
+  request: Request,
+  environment: HomeworkEnvironment,
+): Promise<Response> {
+  const env = environment as Env;
     try {
       const url = new URL(request.url);
       if (request.method === "GET" && url.pathname === "/api/health") {
@@ -589,6 +593,11 @@ export default {
     } catch (error) {
       return errorResponse(error);
     }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    return handleRequest(request, env);
   },
   scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
     ctx.waitUntil(flushImageDeletionQueue(env).catch((error) => {
