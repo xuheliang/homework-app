@@ -44,11 +44,13 @@ export function createCloudBaseEnvironment(context?: unknown): HomeworkEnvironme
   const secretId = runtime.TENCENTCLOUD_SECRETID;
   const secretKey = runtime.TENCENTCLOUD_SECRETKEY;
   const sessionToken = runtime.TENCENTCLOUD_SESSIONTOKEN;
+  const accessKey = runtime.CLOUDBASE_APIKEY || process.env.CLOUDBASE_APIKEY;
   const sdkConfig = {
     context,
     ...(runtime.SCF_NAMESPACE || runtime.TCB_ENV
       ? { env: runtime.SCF_NAMESPACE || runtime.TCB_ENV }
       : {}),
+    ...(accessKey ? { accessKey } : {}),
     ...(secretId && secretKey
       ? {
           auth: {

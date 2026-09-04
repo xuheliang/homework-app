@@ -27,6 +27,7 @@ describe("CloudBase runtime credentials", () => {
     cloudbaseMock.init.mockClear();
     process.env.ADMIN_PASSWORD = "test-password";
     process.env.RPC_SECRET = "x".repeat(64);
+    delete process.env.CLOUDBASE_APIKEY;
   });
 
   it("passes each invocation context to the SDK instead of caching temporary credentials", () => {
@@ -36,6 +37,7 @@ describe("CloudBase runtime credentials", () => {
         TENCENTCLOUD_SECRETID: "first-id",
         TENCENTCLOUD_SECRETKEY: "first-key",
         TENCENTCLOUD_SESSIONTOKEN: "first-token",
+        CLOUDBASE_APIKEY: "first-api-key",
       }),
     };
     const secondContext = {
@@ -44,6 +46,7 @@ describe("CloudBase runtime credentials", () => {
         TENCENTCLOUD_SECRETID: "second-id",
         TENCENTCLOUD_SECRETKEY: "second-key",
         TENCENTCLOUD_SESSIONTOKEN: "second-token",
+        CLOUDBASE_APIKEY: "second-api-key",
       }),
     };
 
@@ -53,6 +56,7 @@ describe("CloudBase runtime credentials", () => {
     expect(cloudbaseMock.init).toHaveBeenNthCalledWith(1, {
       context: firstContext,
       env: "homeapp-test",
+      accessKey: "first-api-key",
       auth: {
         secretId: "first-id",
         secretKey: "first-key",
@@ -63,6 +67,7 @@ describe("CloudBase runtime credentials", () => {
     expect(cloudbaseMock.init).toHaveBeenNthCalledWith(2, {
       context: secondContext,
       env: "homeapp-test",
+      accessKey: "second-api-key",
       auth: {
         secretId: "second-id",
         secretKey: "second-key",

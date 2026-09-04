@@ -27,6 +27,28 @@ describe("CloudBase database adapter", () => {
     });
   });
 
+  it("normalizes the CloudBase function proxy's empty-object representation of SQL null", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: {}, error: null });
+    const database = createCloudBaseDatabase({ rpc }, "server-only-secret");
+
+    await expect(database.call("submission_image_by_id", { imageId: 999 })).resolves.toBeNull();
+  });
+
+  it.each([
+    [null, null],
+    ["DELETED", "DELETED"],
+    [[{ id: 1 }], [{ id: 1 }]],
+    [{ id: 1 }, { id: 1 }],
+  ])("unwraps the RPC result envelope for %j", async (value, expected) => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: { __homework_rpc_result: value },
+      error: null,
+    });
+    const database = createCloudBaseDatabase({ rpc }, "server-only-secret");
+
+    await expect(database.call("test_operation")).resolves.toEqual(expected);
+  });
+
   it("normalizes SDK errors", async () => {
     const rpc = vi.fn().mockResolvedValue({
       data: null,

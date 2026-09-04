@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import sql from "../cloudbase/migrations/20260904000000_homework_schema.sql?raw";
 import securitySql from "../cloudbase/migrations/20260904001000_secure_rpc_gateway.sql?raw";
+import envelopeSql from "../cloudbase/migrations/20260904002000_rpc_result_envelope.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -58,5 +59,11 @@ describe("CloudBase RPC security gateway", () => {
     expect(securitySql).toContain("INVALID_RPC_SECRET");
     expect(securitySql).toMatch(/RETURN public\.homework_operation\(p_operation, p_payload\)/i);
     expect(securitySql).toMatch(/GRANT EXECUTE ON FUNCTION homework_operation\(TEXT, JSONB, TEXT\) TO PUBLIC/i);
+  });
+
+  it("wraps every RPC result so CloudBase preserves nulls and scalar strings", () => {
+    expect(envelopeSql).toMatch(/jsonb_build_object\s*\(\s*'__homework_rpc_result'/i);
+    expect(envelopeSql).toMatch(/public\.homework_operation\(p_operation, p_payload\)/i);
+    expect(envelopeSql).toContain("SECURITY DEFINER");
   });
 });

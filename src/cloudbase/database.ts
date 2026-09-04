@@ -24,6 +24,25 @@ export function createCloudBaseDatabase(
           `CloudBase database operation failed: ${error.message ?? "unknown database error"}`,
         );
       }
+      if (
+        data !== null
+        && typeof data === "object"
+        && !Array.isArray(data)
+        && Object.prototype.hasOwnProperty.call(data, "__homework_rpc_result")
+      ) {
+        return (data as { __homework_rpc_result: T }).__homework_rpc_result;
+      }
+      // CloudBase's Event-function HTTP proxy serializes a SQL JSON null as
+      // an empty object. No homework RPC returns a legitimate empty object,
+      // so restore the database null before repository-level not-found checks.
+      if (
+        data !== null
+        && typeof data === "object"
+        && !Array.isArray(data)
+        && Object.keys(data).length === 0
+      ) {
+        return null as T;
+      }
       return data as T;
     },
   };

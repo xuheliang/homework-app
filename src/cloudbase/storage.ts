@@ -9,7 +9,7 @@ interface StorageError {
 interface StorageBucket {
   upload(
     path: string,
-    value: Blob,
+    value: Blob | ArrayBuffer | ArrayBufferView,
     options: { contentType: string; upsert: boolean },
   ): Promise<{ data: unknown; error: StorageError | null }>;
   download(path: string): Promise<{ data: Blob | ArrayBuffer | null; error: StorageError | null }>;
@@ -43,8 +43,9 @@ export function createCloudBaseStorage(storage: CloudBaseStorageClient): Homewor
   const bucket = storage.from("homework-submissions");
   return {
     async put(key, value) {
-      const result = await bucket.upload(key, new Blob([value]), {
-        contentType: contentTypeForKey(key),
+      const contentType = contentTypeForKey(key);
+      const result = await bucket.upload(key, new Uint8Array(value), {
+        contentType,
         upsert: false,
       });
       if (result.error) throw message("upload", result.error);
