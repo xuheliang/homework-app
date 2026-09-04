@@ -1,4 +1,4 @@
-type CoreHandler = (request: Request) => Promise<Response>;
+type CoreHandler = (request: Request, context: unknown) => Promise<Response>;
 
 export interface CloudBaseGatewayEvent {
   path?: string;
@@ -71,7 +71,7 @@ function isBinaryResponse(response: Response): boolean {
 }
 
 export function createGatewayHandler(core: CoreHandler) {
-  return async (event: CloudBaseGatewayEvent): Promise<CloudBaseGatewayResponse> => {
+  return async (event: CloudBaseGatewayEvent, context?: unknown): Promise<CloudBaseGatewayResponse> => {
     const headers = requestHeaders(event.headers);
     const host = first(event.headers?.["x-forwarded-host"])
       ?? first(event.headers?.host)
@@ -90,7 +90,7 @@ export function createGatewayHandler(core: CoreHandler) {
     const response = await core(new Request(
       `${protocol}://${host}${path}${search ? `?${search}` : ""}`,
       init,
-    ));
+    ), context);
     const bytes = new Uint8Array(await response.arrayBuffer());
     const binary = isBinaryResponse(response);
     return {

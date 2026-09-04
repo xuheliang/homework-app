@@ -3,11 +3,18 @@ import { createGatewayHandler } from "../src/cloudbase/gateway-handler";
 
 describe("CloudBase gateway bridge", () => {
   it("maps a gateway event to a Fetch request and integration response", async () => {
-    const core = vi.fn(async (request: Request) => {
+    const invocationContext = {
+      extendedContext: {
+        envId: "homeapp-test",
+        tmpSecret: { secretId: "id", secretKey: "key", token: "token" },
+      },
+    };
+    const core = vi.fn(async (request: Request, context: unknown) => {
       expect(request.url).toBe("https://home.example/api/login?source=test");
       expect(request.method).toBe("POST");
       expect(request.headers.get("cookie")).toBe("hw_session=old");
       expect(await request.json()).toEqual({ name: "zouzou" });
+      expect(context).toBe(invocationContext);
       return new Response('{"ok":true}', {
         status: 201,
         headers: {
@@ -30,7 +37,7 @@ describe("CloudBase gateway bridge", () => {
       queryStringParameters: { source: "test" },
       body: '{"name":"zouzou"}',
       isBase64Encoded: false,
-    });
+    }, invocationContext);
 
     expect(result).toMatchObject({
       statusCode: 201,

@@ -17,6 +17,8 @@
       "isWaitInstall": true,
       "envVariables": {
         "ADMIN_PASSWORD": "{{env.ADMIN_PASSWORD}}",
+        "RPC_SECRET": "{{env.RPC_SECRET}}",
+        "CLOUDBASE_APIKEY": "{{env.CLOUDBASE_APIKEY}}",
         "APP_TIME_ZONE": "Asia/Shanghai"
       },
       "ignore": [
@@ -36,6 +38,8 @@
       "isWaitInstall": true,
       "envVariables": {
         "ADMIN_PASSWORD": "{{env.ADMIN_PASSWORD}}",
+        "RPC_SECRET": "{{env.RPC_SECRET}}",
+        "CLOUDBASE_APIKEY": "{{env.CLOUDBASE_APIKEY}}",
         "APP_TIME_ZONE": "Asia/Shanghai"
       },
       "triggers": [

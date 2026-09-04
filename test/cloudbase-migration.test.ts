@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import sql from "../cloudbase/migrations/20260904000000_homework_schema.sql?raw";
+import securitySql from "../cloudbase/migrations/20260904001000_secure_rpc_gateway.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -46,5 +47,16 @@ describe("CloudBase PostgreSQL migration", () => {
     }
     expect(sql).toMatch(/ELSE\s+RAISE EXCEPTION/i);
     expect(sql).toMatch(/REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated/i);
+  });
+});
+
+describe("CloudBase RPC security gateway", () => {
+  it("guards the definer wrapper with a server-only secret", () => {
+    expect(securitySql).toContain("CREATE TABLE homework_runtime_config");
+    expect(securitySql).toMatch(/homework_operation\s*\(\s*p_operation TEXT,\s*p_payload JSONB,\s*p_secret TEXT/is);
+    expect(securitySql).toContain("SECURITY DEFINER");
+    expect(securitySql).toContain("INVALID_RPC_SECRET");
+    expect(securitySql).toMatch(/RETURN public\.homework_operation\(p_operation, p_payload\)/i);
+    expect(securitySql).toMatch(/GRANT EXECUTE ON FUNCTION homework_operation\(TEXT, JSONB, TEXT\) TO PUBLIC/i);
   });
 });

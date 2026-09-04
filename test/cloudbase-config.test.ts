@@ -21,11 +21,17 @@ describe("CloudBase deployment configuration", () => {
         type: "Event",
         runtime: "Nodejs20.19",
         handler: "index.main",
-        envVariables: expect.objectContaining({ ADMIN_PASSWORD: "{{env.ADMIN_PASSWORD}}" }),
+        envVariables: expect.objectContaining({
+          ADMIN_PASSWORD: "{{env.ADMIN_PASSWORD}}",
+          CLOUDBASE_APIKEY: "{{env.CLOUDBASE_APIKEY}}",
+        }),
       }),
       expect.objectContaining({
         name: "homework-cleanup",
         type: "Event",
+        envVariables: expect.objectContaining({
+          CLOUDBASE_APIKEY: "{{env.CLOUDBASE_APIKEY}}",
+        }),
         triggers: [expect.objectContaining({ type: "timer", config: "0 */15 * * * * *" })],
       }),
     ]));
