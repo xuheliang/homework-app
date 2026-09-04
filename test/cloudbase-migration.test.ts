@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import sql from "../cloudbase/migrations/20260904000000_homework_schema.sql?raw";
+
+describe("CloudBase PostgreSQL migration", () => {
+  it("creates the complete homework schema", () => {
+    for (const table of [
+      "students",
+      "assignments",
+      "assignment_targets",
+      "submissions",
+      "sessions",
+      "submission_images",
+      "image_deletion_queue",
+    ]) {
+      expect(sql).toMatch(new RegExp(`CREATE TABLE(?: IF NOT EXISTS)? ${table}\\b`, "i"));
+    }
+    expect(sql).toContain("ON DELETE CASCADE");
+    expect(sql).toContain("idx_image_deletion_queue_queued");
+  });
+
+  it("creates a private image-only bucket", () => {
+    expect(sql).toContain("INSERT INTO storage.buckets");
+    expect(sql).toContain("'homework-submissions'");
+    expect(sql).toMatch(/false\s*,\s*8\s*\*\s*1024\s*\*\s*1024/i);
+    for (const mime of ["image/jpeg", "image/png", "image/webp", "image/gif"]) {
+      expect(sql).toContain(`'${mime}'`);
+    }
+  });
+
+  it("exposes only a fixed invoker-secured RPC operation whitelist", () => {
+    expect(sql).toMatch(/CREATE OR REPLACE FUNCTION homework_operation\s*\(/i);
+    expect(sql).toMatch(/SECURITY INVOKER/i);
+    expect(sql).toMatch(/CASE p_operation/i);
+    for (const operation of [
+      "find_active_student", "create_session", "get_session", "delete_session",
+      "list_students", "insert_students", "delete_student", "clear_students",
+      "queued_image_keys", "discard_referenced_queued_image_keys",
+      "queue_image_deletion_keys", "mark_image_deletes_succeeded",
+      "mark_image_deletes_failed", "create_assignment", "list_admin_assignments",
+      "list_student_assignments", "assignment_status", "update_assignment",
+      "transition_assignment", "delete_archived_assignment", "target_assignment",
+      "existing_submission", "save_submission_with_images", "submission_by_id",
+      "submission_image_by_id",
+    ]) {
+      expect(sql).toContain(`WHEN '${operation}'`);
+    }
+    expect(sql).toMatch(/ELSE\s+RAISE EXCEPTION/i);
+    expect(sql).toMatch(/REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated/i);
+  });
+});

@@ -12,7 +12,7 @@ describe("CloudBase private storage adapter", () => {
     await store.put("a.png", new Uint8Array([1, 2]).buffer);
     expect(from).toHaveBeenCalledWith("homework-submissions");
     expect(upload).toHaveBeenCalledWith("a.png", expect.any(Blob), {
-      contentType: "application/octet-stream",
+      contentType: "image/png",
       upsert: false,
     });
     expect(new Uint8Array((await store.get("a.png", "arrayBuffer"))!)).toEqual(

@@ -28,12 +28,23 @@ function isNotFound(error: StorageError): boolean {
   return error.status === 404 || error.statusCode === 404;
 }
 
+function contentTypeForKey(key: string): string {
+  const extension = key.split(".").pop()?.toLowerCase();
+  return {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    gif: "image/gif",
+  }[extension ?? ""] ?? "application/octet-stream";
+}
+
 export function createCloudBaseStorage(storage: CloudBaseStorageClient): HomeworkImageStore {
   const bucket = storage.from("homework-submissions");
   return {
     async put(key, value) {
       const result = await bucket.upload(key, new Blob([value]), {
-        contentType: "application/octet-stream",
+        contentType: contentTypeForKey(key),
         upsert: false,
       });
       if (result.error) throw message("upload", result.error);
