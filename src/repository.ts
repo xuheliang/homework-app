@@ -19,6 +19,90 @@ export interface ActiveStudent {
   displayName: string;
 }
 
+export interface StudentCredentials extends ActiveStudent {
+  passwordHash: string | null;
+}
+
+export async function studentCredentialsByLogin(
+  db: HomeworkDatabase,
+  loginName: string,
+): Promise<StudentCredentials | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<StudentCredentials | null>("student_credentials_by_login", { loginName });
+  }
+  const row = await db.prepare(
+    `SELECT id, display_name, password_hash
+       FROM students WHERE login_name = ? AND active = 1`,
+  ).bind(loginName).first<{ id: number; display_name: string; password_hash: string | null }>();
+  return row ? { id: row.id, displayName: row.display_name, passwordHash: row.password_hash } : null;
+}
+
+export async function studentCredentialsById(
+  db: HomeworkDatabase,
+  studentId: number,
+): Promise<StudentCredentials | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<StudentCredentials | null>("student_credentials_by_id", { studentId });
+  }
+  const row = await db.prepare(
+    `SELECT id, display_name, password_hash
+       FROM students WHERE id = ? AND active = 1`,
+  ).bind(studentId).first<{ id: number; display_name: string; password_hash: string | null }>();
+  return row ? { id: row.id, displayName: row.display_name, passwordHash: row.password_hash } : null;
+}
+
+export async function changeStudentPassword(
+  db: HomeworkDatabase,
+  studentId: number,
+  expectedHash: string | null,
+  nextHash: string,
+  currentTokenHash: string,
+): Promise<boolean> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<boolean>("change_student_password", {
+      studentId,
+      expectedHash,
+      nextHash,
+      currentTokenHash,
+    });
+  }
+  const [updated] = await db.batch([
+    db.prepare(
+      `UPDATE students SET password_hash = ?
+        WHERE id = ? AND active = 1 AND password_hash IS ?`,
+    ).bind(nextHash, studentId, expectedHash),
+    db.prepare(
+      `DELETE FROM sessions
+        WHERE student_id = ? AND token_hash <> ?
+          AND EXISTS (
+            SELECT 1 FROM students
+            WHERE id = ? AND active = 1 AND password_hash = ?
+          )`,
+    ).bind(studentId, currentTokenHash, studentId, nextHash),
+  ]);
+  return (updated.meta.changes ?? 0) > 0;
+}
+
+export async function resetStudentPassword(
+  db: HomeworkDatabase,
+  studentId: number,
+): Promise<boolean> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<boolean>("reset_student_password", { studentId });
+  }
+  const [updated] = await db.batch([
+    db.prepare(
+      "UPDATE students SET password_hash = NULL WHERE id = ? AND active = 1",
+    ).bind(studentId),
+    db.prepare(
+      `DELETE FROM sessions
+        WHERE student_id = ?
+          AND EXISTS (SELECT 1 FROM students WHERE id = ? AND active = 1)`,
+    ).bind(studentId, studentId),
+  ]);
+  return (updated.meta.changes ?? 0) > 0;
+}
+
 export interface SessionRecord {
   tokenHash: string;
   role: "admin" | "student";

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import sql from "../cloudbase/migrations/20260904000000_homework_schema.sql?raw";
 import securitySql from "../cloudbase/migrations/20260904001000_secure_rpc_gateway.sql?raw";
 import envelopeSql from "../cloudbase/migrations/20260904002000_rpc_result_envelope.sql?raw";
+import passwordSql from "../cloudbase/migrations/20260905000000_student_passwords.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -65,5 +66,23 @@ describe("CloudBase RPC security gateway", () => {
     expect(envelopeSql).toMatch(/jsonb_build_object\s*\(\s*'__homework_rpc_result'/i);
     expect(envelopeSql).toMatch(/public\.homework_operation\(p_operation, p_payload\)/i);
     expect(envelopeSql).toContain("SECURITY DEFINER");
+  });
+});
+
+describe("CloudBase student password migration", () => {
+  it("adds nullable credentials and routes only explicit password operations", () => {
+    expect(passwordSql).toMatch(/ALTER TABLE students\s+ADD COLUMN IF NOT EXISTS password_hash TEXT/i);
+    expect(passwordSql).toMatch(/CREATE OR REPLACE FUNCTION homework_password_operation/i);
+    for (const operation of [
+      "student_credentials_by_login",
+      "student_credentials_by_id",
+      "change_student_password",
+      "reset_student_password",
+    ]) {
+      expect(passwordSql).toContain(`WHEN '${operation}'`);
+    }
+    expect(passwordSql).toMatch(/p_operation IN\s*\([\s\S]*'change_student_password'[\s\S]*\)/i);
+    expect(passwordSql).toMatch(/'__homework_rpc_result'/i);
+    expect(passwordSql).toMatch(/REVOKE ALL ON FUNCTION homework_password_operation\(TEXT, JSONB\)/i);
   });
 });
