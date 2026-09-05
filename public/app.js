@@ -18,6 +18,7 @@ import {
   deleteConfirmations,
   shouldApplyAdminActionEffect,
 } from "./assignment-ui.js";
+import { installImagePreview } from "./image-preview.js";
 
 const state = { user: null, students: [], assignments: [] };
 const preparedImages = new WeakMap();
@@ -914,6 +915,8 @@ $("#close-dialog").addEventListener("click", () => $("#status-dialog").close());
 $("#status-dialog").addEventListener("click", (event) => {
   if (event.target === event.currentTarget) event.currentTarget.close();
 });
+
+installImagePreview(document);
 
 $("#assignment-due").value = defaultDueTime();
 

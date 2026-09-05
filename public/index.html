@@ -151,6 +151,24 @@
       <div id="dialog-content"></div>
     </dialog>
 
+    <dialog id="image-preview-dialog" class="image-preview-dialog" aria-labelledby="image-preview-title">
+      <div class="image-preview-panel">
+        <header class="image-preview-head">
+          <div>
+            <p class="eyebrow">HOMEWORK IMAGE</p>
+            <h3 id="image-preview-title">查看作业</h3>
+          </div>
+          <span id="image-preview-position" class="image-preview-position" aria-live="polite"></span>
+          <button id="close-image-preview" class="image-preview-icon-button" type="button" aria-label="关闭图片预览">×</button>
+        </header>
+        <div id="image-preview-stage" class="image-preview-stage"></div>
+        <nav class="image-preview-actions" aria-label="切换作业图片">
+          <button id="previous-image" type="button">← 上一张</button>
+          <button id="next-image" type="button">下一张 →</button>
+        </nav>
+      </div>
+    </dialog>
+
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     <div id="loading" class="loading-screen" aria-live="polite">
       <span class="loader-mark">作</span><span>正在打开作业夹…</span>
