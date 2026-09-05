@@ -34,6 +34,7 @@ const adminControlTokens = createControlOperationTokens();
 const loginControlTokens = createControlOperationTokens();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
+const passwordChangeLock = createAsyncLock();
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -145,6 +146,7 @@ function startAuthTransition() {
     button.disabled = false;
   });
   cleanupLiveSubmissionForms();
+  if ($("#password-dialog")?.open) $("#password-dialog").close();
   return authEpoch;
 }
 
@@ -328,9 +330,15 @@ function renderStudentList() {
   container.innerHTML = state.students.map((student, index) => `
     <div class="student-row">
       <div><strong>${String(index + 1).padStart(2, "0")} · ${escapeHtml(student.displayName)}</strong><small>账号：${escapeHtml(student.loginName)}</small></div>
-      <button class="text-button delete-student" type="button" data-id="${student.id}" data-name="${escapeHtml(student.displayName)}">移除</button>
+      <div class="student-row-actions">
+        <button class="text-button reset-student-password" type="button" data-id="${student.id}" data-name="${escapeHtml(student.displayName)}">重置密码</button>
+        <button class="text-button delete-student danger-text" type="button" data-id="${student.id}" data-name="${escapeHtml(student.displayName)}">移除</button>
+      </div>
     </div>
   `).join("");
+  $$(".reset-student-password", container).forEach((button) => {
+    button.addEventListener("click", () => resetStudentPassword(button));
+  });
   $$(".delete-student", container).forEach((button) => {
     button.addEventListener("click", () => deleteStudent(button));
   });
@@ -755,11 +763,18 @@ async function deleteStudent(button) {
   });
 }
 
-$("#login-name").addEventListener("input", (event) => {
-  const isAdmin = event.target.value.trim().toLowerCase() === "zouzou";
-  $("#password-group").hidden = !isAdmin;
-  $("#login-password").required = isAdmin;
-});
+async function resetStudentPassword(button) {
+  if (!confirm(`确定把“${button.dataset.name}”的密码重置为 1234 吗？该学生当前所有登录都会退出。`)) return;
+  await executeAdminBusinessMutation({
+    button,
+    mutate: () => api(`/api/admin/students/${button.dataset.id}/reset-password`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "RESET_STUDENT_PASSWORD" }),
+    }),
+    successMessage: "密码已重置为 1234",
+  });
+}
 
 $("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -778,7 +793,6 @@ $("#login-form").addEventListener("submit", async (event) => {
     });
     if (!authGeneration.isCurrent(loginEpoch)) return;
     loginForm.reset();
-    $("#password-group").hidden = true;
     await showApp(result.user);
   } catch (error) {
     if (authGeneration.isCurrent(loginEpoch)) toast(error.message, true);
@@ -914,6 +928,53 @@ $("#refresh-admin").addEventListener("click", async () => {
 $("#close-dialog").addEventListener("click", () => $("#status-dialog").close());
 $("#status-dialog").addEventListener("click", (event) => {
   if (event.target === event.currentTarget) event.currentTarget.close();
+});
+
+function closePasswordDialog() {
+  const dialog = $("#password-dialog");
+  if (dialog.open) dialog.close();
+}
+
+$("#change-password-button").addEventListener("click", () => {
+  const form = $("#password-form");
+  form.reset();
+  $("#password-dialog").showModal();
+  $("#current-password").focus();
+});
+$("#close-password-dialog").addEventListener("click", closePasswordDialog);
+$("#cancel-password-change").addEventListener("click", closePasswordDialog);
+$("#password-dialog").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) closePasswordDialog();
+});
+$("#password-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const currentPassword = form.elements.currentPassword.value;
+  const newPassword = form.elements.newPassword.value;
+  const confirmPassword = form.elements.confirmPassword.value;
+  if (!/^[\x21-\x7E]{6,8}$/.test(newPassword)) {
+    return toast("新密码应为 6 至 8 个字母、数字或符号，不能包含空格", true);
+  }
+  if (newPassword !== confirmPassword) return toast("两次输入的新密码不一致", true);
+  if (newPassword === currentPassword) return toast("新密码不能与当前密码相同", true);
+  if (!passwordChangeLock.acquire()) return;
+  const button = $("button[type=submit]", form);
+  setBusy(button, true);
+  try {
+    await api("/api/me/password", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    form.reset();
+    closePasswordDialog();
+    toast("密码已修改，其他设备已退出登录");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    passwordChangeLock.release();
+    setBusy(button, false);
+  }
 });
 
 installImagePreview(document);

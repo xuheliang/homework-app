@@ -3,6 +3,12 @@ import appSource from "../public/app.js?raw";
 import indexSource from "../public/index.html?raw";
 
 describe("login form handling", () => {
+  it("requires a password for every account and explains the student default", () => {
+    expect(indexSource).not.toMatch(/id="password-group"[^>]*hidden/);
+    expect(indexSource).toMatch(/id="login-password"[^>]*required/);
+    expect(indexSource).toContain("初始密码为 1234");
+  });
+
   it("keeps the submitted form before awaiting the login request", () => {
     const handler = appSource.match(
       /\$\("#login-form"\)\.addEventListener\("submit", async \(event\) => \{[\s\S]*?\n\}\);/,

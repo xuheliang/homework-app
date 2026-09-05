@@ -347,11 +347,14 @@ label + input, label + textarea, #password-group { margin-bottom: 22px; }
 .student-row { min-height: 56px; padding: 10px 13px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--white); }
 .student-row strong { font-family: "STKaiti", "KaiTi", serif; font-size: 1.05rem; }
 .student-row small { display: block; color: var(--ink-soft); }
-.student-row button { color: var(--red-deep); }
+.student-row-actions { display: flex; align-items: center; gap: 4px; }
+.student-row-actions .text-button { padding-inline: 7px; color: var(--ink); }
+.student-row-actions .danger-text { color: var(--red-deep); }
 
 .student-hero { padding: 70px 0 45px; }
 .student-hero h2 { margin-bottom: 18px; }
-.student-hero > p:last-child { color: var(--ink-soft); }
+.student-hero > p:not(.eyebrow) { color: var(--ink-soft); }
+.student-password-action { margin-top: 4px; }
 .student-assignments { max-width: 1040px; }
 .student-card { grid-template-columns: 76px 1fr; }
 .student-card .assignment-main { padding-bottom: 25px; }
@@ -436,6 +439,23 @@ label + input, label + textarea, #password-group { margin-bottom: 22px; }
 .status-image-link { min-width: 0; overflow: hidden; border: 1px solid var(--ink); background: var(--paper); color: var(--ink); text-decoration: none; box-shadow: 2px 3px 0 rgba(23, 50, 77, 0.13); }
 .status-image-link img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: var(--paper-deep); }
 .status-image-link span { display: block; overflow: hidden; padding: 6px 8px; font-size: 0.7rem; font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
+
+.password-dialog {
+  width: min(480px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  border: 2px solid var(--ink);
+  border-radius: 2px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 10px 10px 0 rgba(23, 50, 77, 0.25);
+}
+.password-dialog::backdrop { background: rgba(14, 30, 45, 0.66); backdrop-filter: blur(3px); }
+.password-form { padding: 24px; overflow-y: auto; }
+.password-form label:not(:first-child) { margin-top: 20px; }
+.password-form input { margin-bottom: 0; }
+.password-rule { display: block; margin-top: 8px; color: var(--ink-soft); line-height: 1.5; }
+.dialog-actions { margin-top: 26px; display: flex; justify-content: flex-end; gap: 9px; }
 
 .image-preview-dialog {
   width: 100vw;

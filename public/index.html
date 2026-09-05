@@ -23,14 +23,14 @@
         <p class="card-number">NO. 01 / 登录</p>
         <label for="login-name">你的姓名</label>
         <input id="login-name" name="name" autocomplete="username" maxlength="30" required placeholder="例如：zhangsan" />
-        <div id="password-group" hidden>
-          <label for="login-password">管理员密码</label>
-          <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" />
+        <div id="password-group">
+          <label for="login-password">登录密码</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required placeholder="请输入密码" />
         </div>
         <button class="button button-primary button-full" type="submit">
           <span>进入作业夹</span><span aria-hidden="true">→</span>
         </button>
-        <p class="form-hint">学生账号由老师添加，输入名单中的姓名即可。</p>
+        <p class="form-hint">学生账号由老师添加，初始密码为 1234；老师使用管理员密码。</p>
       </form>
       <p id="logout-pending" class="logout-pending" role="status" aria-live="polite" hidden>正在退出…</p>
     </section>
@@ -134,6 +134,7 @@
             <p class="eyebrow">MY HOMEWORK · 我的任务</p>
             <h2><span id="student-greeting"></span>，<br /><em>今天也加油。</em></h2>
             <p>选中作业截图即可提交，提交后还可以重新上传。</p>
+            <button id="change-password-button" class="button button-secondary student-password-action" type="button">修改密码</button>
           </div>
           <div id="student-assignment-list" class="assignment-list student-assignments"></div>
         </section>
@@ -149,6 +150,29 @@
         <button id="close-dialog" class="icon-button" type="button" aria-label="关闭">×</button>
       </div>
       <div id="dialog-content"></div>
+    </dialog>
+
+    <dialog id="password-dialog" class="password-dialog" aria-labelledby="password-dialog-title">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">ACCOUNT SECURITY</p>
+          <h3 id="password-dialog-title">修改登录密码</h3>
+        </div>
+        <button id="close-password-dialog" class="icon-button" type="button" aria-label="关闭修改密码">×</button>
+      </div>
+      <form id="password-form" class="password-form">
+        <label for="current-password">当前密码</label>
+        <input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required />
+        <label for="new-password">新密码</label>
+        <input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="6" maxlength="8" pattern="[!-~]{6,8}" required />
+        <small class="password-rule">6–8 个字符，可使用字母、数字和符号，不能包含空格。</small>
+        <label for="confirm-password">再次输入新密码</label>
+        <input id="confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" maxlength="8" required />
+        <div class="dialog-actions">
+          <button id="cancel-password-change" class="button" type="button">取消</button>
+          <button class="button button-primary" type="submit">保存新密码</button>
+        </div>
+      </form>
     </dialog>
 
     <dialog id="image-preview-dialog" class="image-preview-dialog" aria-labelledby="image-preview-title">
