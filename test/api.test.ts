@@ -83,10 +83,10 @@ async function addTestStudents(cookie: string, names = ["zhangsan", "lisi"]) {
   }>()).students;
 }
 
-async function loginStudent(name: string): Promise<string> {
+async function loginStudent(name: string, password = "1234"): Promise<string> {
   const response = await api("/api/login", {
     method: "POST",
-    ...jsonBody({ name }),
+    ...jsonBody({ name, password }),
   });
   expect(response.status).toBe(200);
   return sessionCookie(response);
@@ -256,7 +256,7 @@ describe("worker", () => {
 
     const response = await api("/api/login", {
       method: "POST",
-      ...jsonBody({ name: "  ZHANGSAN  " }),
+      ...jsonBody({ name: "  ZHANGSAN  ", password: "1234" }),
     });
 
     expect(response.status).toBe(200);
@@ -274,11 +274,11 @@ describe("worker", () => {
 
     const unknown = await api("/api/login", {
       method: "POST",
-      ...jsonBody({ name: "nobody" }),
+      ...jsonBody({ name: "nobody", password: "1234" }),
     });
     const inactive = await api("/api/login", {
       method: "POST",
-      ...jsonBody({ name: "lisi" }),
+      ...jsonBody({ name: "lisi", password: "1234" }),
     });
 
     expect(unknown.status).toBe(401);
@@ -299,6 +299,130 @@ describe("worker", () => {
     expect(await response.json()).toEqual({
       user: { role: "admin", name: "zouzou" },
     });
+  });
+
+  it("requires the default student password and keeps login failures generic", async () => {
+    await env.DB.prepare(
+      "INSERT INTO students (login_name, display_name, active, created_at) VALUES (?, ?, 1, ?)",
+    ).bind("zhangsan", "张三", Date.now()).run();
+
+    const missing = await api("/api/login", {
+      method: "POST",
+      ...jsonBody({ name: "zhangsan" }),
+    });
+    const wrong = await api("/api/login", {
+      method: "POST",
+      ...jsonBody({ name: "zhangsan", password: "wrong" }),
+    });
+    const unknown = await api("/api/login", {
+      method: "POST",
+      ...jsonBody({ name: "nobody", password: "1234" }),
+    });
+    const accepted = await api("/api/login", {
+      method: "POST",
+      ...jsonBody({ name: "zhangsan", password: "1234" }),
+    });
+
+    expect([missing.status, wrong.status, unknown.status]).toEqual([401, 401, 401]);
+    for (const response of [missing, wrong, unknown]) {
+      await expect(response.json()).resolves.toEqual({ error: "姓名或密码错误" });
+    }
+    expect(accepted.status).toBe(200);
+  });
+
+  it("lets a student change password while preserving only the current session", async () => {
+    const adminCookie = await loginAdmin();
+    await addTestStudents(adminCookie, ["zhangsan"]);
+    const currentCookie = await loginStudent("zhangsan");
+    const otherCookie = await loginStudent("zhangsan");
+
+    const noOrigin = await exports.default.fetch(new Request(`${baseUrl}/api/me/password`, {
+      method: "PATCH",
+      headers: { cookie: currentCookie, "content-type": "application/json" },
+      body: JSON.stringify({ currentPassword: "1234", newPassword: "abc123" }),
+    }));
+    const wrongCurrent = await api("/api/me/password", {
+      method: "PATCH",
+      headers: { cookie: currentCookie, "content-type": "application/json" },
+      body: JSON.stringify({ currentPassword: "wrong", newPassword: "abc123" }),
+    });
+    const invalidNew = await api("/api/me/password", {
+      method: "PATCH",
+      headers: { cookie: currentCookie, "content-type": "application/json" },
+      body: JSON.stringify({ currentPassword: "1234", newPassword: "short" }),
+    });
+    const changed = await api("/api/me/password", {
+      method: "PATCH",
+      headers: { cookie: currentCookie, "content-type": "application/json" },
+      body: JSON.stringify({ currentPassword: "1234", newPassword: "abc123" }),
+    });
+
+    expect(noOrigin.status).toBe(403);
+    expect(wrongCurrent.status).toBe(401);
+    expect(invalidNew.status).toBe(400);
+    expect(changed.status).toBe(204);
+    expect((await api("/api/me", { headers: { cookie: currentCookie } })).status).toBe(200);
+    expect((await api("/api/me", { headers: { cookie: otherCookie } })).status).toBe(401);
+    expect((await api("/api/login", {
+      method: "POST", ...jsonBody({ name: "zhangsan", password: "1234" }),
+    })).status).toBe(401);
+    expect((await api("/api/login", {
+      method: "POST", ...jsonBody({ name: "zhangsan", password: "abc123" }),
+    })).status).toBe(200);
+
+    const same = await api("/api/me/password", {
+      method: "PATCH",
+      headers: { cookie: currentCookie, "content-type": "application/json" },
+      body: JSON.stringify({ currentPassword: "abc123", newPassword: "abc123" }),
+    });
+    expect(same.status).toBe(400);
+  });
+
+  it("allows only the administrator to reset a password without deleting homework", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["lisi"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const studentCookie = await loginStudent("lisi");
+    expect((await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST",
+      headers: { cookie: studentCookie },
+      body: uploadImages([imageFile("homework")]),
+    })).status).toBe(201);
+    expect((await api("/api/me/password", {
+      method: "PATCH",
+      headers: { cookie: studentCookie, "content-type": "application/json" },
+      body: JSON.stringify({ currentPassword: "1234", newPassword: "new!234" }),
+    })).status).toBe(204);
+
+    const studentAttempt = await api(`/api/admin/students/${student.id}/reset-password`, {
+      method: "POST",
+      headers: { cookie: studentCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "RESET_STUDENT_PASSWORD" }),
+    });
+    const unconfirmed = await api(`/api/admin/students/${student.id}/reset-password`, {
+      method: "POST",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "no" }),
+    });
+    const reset = await api(`/api/admin/students/${student.id}/reset-password`, {
+      method: "POST",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "RESET_STUDENT_PASSWORD" }),
+    });
+
+    expect(studentAttempt.status).toBe(403);
+    expect(unconfirmed.status).toBe(400);
+    expect(reset.status).toBe(204);
+    expect((await api("/api/me", { headers: { cookie: studentCookie } })).status).toBe(401);
+    expect((await api("/api/login", {
+      method: "POST", ...jsonBody({ name: "lisi", password: "new!234" }),
+    })).status).toBe(401);
+    expect((await api("/api/login", {
+      method: "POST", ...jsonBody({ name: "lisi", password: "1234" }),
+    })).status).toBe(200);
+    expect(await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM submissions WHERE assignment_id = ? AND student_id = ?",
+    ).bind(assignment.id, student.id).first("count")).toBe(1);
   });
 
   it("invalidates the current session on logout", async () => {
@@ -372,7 +496,7 @@ describe("worker", () => {
       .run();
     const login = await api("/api/login", {
       method: "POST",
-      ...jsonBody({ name: "lisi" }),
+      ...jsonBody({ name: "lisi", password: "1234" }),
     });
 
     const response = await api("/api/admin/students", {
@@ -390,7 +514,7 @@ describe("worker", () => {
       .first<{ id: number }>();
     const studentLogin = await api("/api/login", {
       method: "POST",
-      ...jsonBody({ name: "lisi" }),
+      ...jsonBody({ name: "lisi", password: "1234" }),
     });
     const studentCookie = sessionCookie(studentLogin);
 

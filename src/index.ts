@@ -1,13 +1,17 @@
 import {
   createSession,
+  DEFAULT_STUDENT_PASSWORD,
   expiredSessionCookie,
   getSession,
+  hashStudentPassword,
   isAllowedLoginName,
+  isAllowedStudentPassword,
   normalizeLoginName,
   passwordMatches,
   requireRole,
   requireSession,
   sessionCookie,
+  studentPasswordMatches,
 } from "./auth";
 import {
   ApiError,
@@ -25,6 +29,7 @@ import {
 } from "./image-store";
 import {
   assignmentStatus,
+  changeStudentPassword,
   type AssignmentView,
   type AssignmentScope,
   type AssignmentStateAction,
@@ -37,13 +42,15 @@ import {
   listAdminAssignments,
   listStudentAssignments,
   listStudents,
-  findActiveStudent,
   insertStudents,
   markImageDeletesFailed,
   markImageDeletesSucceeded,
   queuedImageKeys,
   queueImageDeletionKeys,
   saveSubmissionWithImages,
+  resetStudentPassword,
+  studentCredentialsById,
+  studentCredentialsByLogin,
   SubmissionNotEligibleError,
   submissionImageById,
   submissionById,
@@ -123,14 +130,53 @@ async function login(request: Request, env: Env): Promise<Response> {
     );
   }
 
-  const student = await findActiveStudent(env.DB, loginName);
-  if (!student) throw new ApiError(401, "姓名不在学生名单中");
+  const student = await studentCredentialsByLogin(env.DB, loginName);
+  const passwordAccepted = student && (student.passwordHash === null
+    ? await passwordMatches(body.password, DEFAULT_STUDENT_PASSWORD)
+    : await studentPasswordMatches(body.password, student.passwordHash));
+  if (!student || !passwordAccepted) throw new ApiError(401, "姓名或密码错误");
   const { token } = await createSession(env, "student", student.displayName, student.id);
   return json(
     { user: { role: "student", name: student.displayName } },
     200,
     { "set-cookie": sessionCookie(token) },
   );
+}
+
+async function studentPasswordAccepted(
+  password: unknown,
+  passwordHash: string | null,
+): Promise<boolean> {
+  return passwordHash === null
+    ? passwordMatches(password, DEFAULT_STUDENT_PASSWORD)
+    : studentPasswordMatches(password, passwordHash);
+}
+
+async function updateMyPassword(request: Request, env: Env): Promise<Response> {
+  requireSameOrigin(request);
+  const session = requireRole(await getSession(request, env), "student");
+  const body = await readJsonObject(request);
+  const credentials = await studentCredentialsById(env.DB, session.studentId!);
+  if (!credentials) throw new ApiError(401, "请重新登录");
+  if (!(await studentPasswordAccepted(body.currentPassword, credentials.passwordHash))) {
+    throw new ApiError(401, "当前密码错误");
+  }
+  if (!isAllowedStudentPassword(body.newPassword)) {
+    throw new ApiError(400, "新密码应为 6 至 8 个字母、数字或符号，不能包含空格");
+  }
+  if (body.newPassword === body.currentPassword) {
+    throw new ApiError(400, "新密码不能与当前密码相同");
+  }
+  const nextHash = await hashStudentPassword(body.newPassword);
+  const changed = await changeStudentPassword(
+    env.DB,
+    session.studentId!,
+    credentials.passwordHash,
+    nextHash,
+    session.tokenHash,
+  );
+  if (!changed) throw new ApiError(409, "密码已发生变化，请重新登录后再试");
+  return new Response(null, { status: 204 });
 }
 
 async function logout(request: Request, env: Env): Promise<Response> {
@@ -210,6 +256,27 @@ async function removeStudent(
     throw new ApiError(404, "学生不存在");
   }
   await flushImageDeletionQueueBestEffort(env);
+  return new Response(null, { status: 204 });
+}
+
+async function resetPassword(
+  request: Request,
+  env: Env,
+  studentIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const studentId = Number(studentIdText);
+  if (!Number.isInteger(studentId) || studentId <= 0) {
+    throw new ApiError(400, "学生编号无效");
+  }
+  const body = await readJsonObject(request);
+  if (body.confirm !== "RESET_STUDENT_PASSWORD") {
+    throw new ApiError(400, "需要确认重置学生密码");
+  }
+  if (!(await resetStudentPassword(env.DB, studentId))) {
+    throw new ApiError(404, "学生不存在");
+  }
   return new Response(null, { status: 204 });
 }
 
@@ -510,6 +577,9 @@ export async function handleRequest(
         const session = requireSession(await getSession(request, env));
         return json({ user: { role: session.role, name: session.name } });
       }
+      if (request.method === "PATCH" && url.pathname === "/api/me/password") {
+        return await updateMyPassword(request, env);
+      }
       if (url.pathname === "/api/admin/students") {
         if (request.method === "GET") {
           await requireAdmin(request, env);
@@ -521,6 +591,12 @@ export async function handleRequest(
       const studentDeleteMatch = url.pathname.match(/^\/api\/admin\/students\/(\d+)$/);
       if (request.method === "DELETE" && studentDeleteMatch) {
         return await removeStudent(request, env, studentDeleteMatch[1]);
+      }
+      const studentPasswordResetMatch = url.pathname.match(
+        /^\/api\/admin\/students\/(\d+)\/reset-password$/,
+      );
+      if (request.method === "POST" && studentPasswordResetMatch) {
+        return await resetPassword(request, env, studentPasswordResetMatch[1]);
       }
       if (request.method === "GET" && url.pathname === "/api/assignments") {
         const session = requireSession(await getSession(request, env));
