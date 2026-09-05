@@ -404,6 +404,14 @@ describe("worker", () => {
       headers: { cookie: adminCookie, "content-type": "application/json" },
       body: JSON.stringify({ confirm: "no" }),
     });
+    const noOrigin = await exports.default.fetch(new Request(
+      `${baseUrl}/api/admin/students/${student.id}/reset-password`,
+      {
+        method: "POST",
+        headers: { cookie: adminCookie, "content-type": "application/json" },
+        body: JSON.stringify({ confirm: "RESET_STUDENT_PASSWORD" }),
+      },
+    ));
     const reset = await api(`/api/admin/students/${student.id}/reset-password`, {
       method: "POST",
       headers: { cookie: adminCookie, "content-type": "application/json" },
@@ -412,6 +420,7 @@ describe("worker", () => {
 
     expect(studentAttempt.status).toBe(403);
     expect(unconfirmed.status).toBe(400);
+    expect(noOrigin.status).toBe(403);
     expect(reset.status).toBe(204);
     expect((await api("/api/me", { headers: { cookie: studentCookie } })).status).toBe(401);
     expect((await api("/api/login", {
