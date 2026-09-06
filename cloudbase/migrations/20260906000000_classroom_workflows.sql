@@ -559,6 +559,67 @@ BEGIN
       WHERE COALESCE(btrim(entry->>'comment'), '') <> '';
       RETURN homework_submission_json(v_submission_id)->'feedback';
 
+    WHEN 'list_reminder_inputs' THEN
+      v_student_id := (p_payload->>'studentId')::BIGINT;
+      RETURN COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'assignmentId', rows.assignment_id,
+          'createdAt', rows.created_at,
+          'dueAt', rows.due_at,
+          'submissionVersion', rows.submission_version,
+          'feedbackUpdatedAt', rows.feedback_updated_at,
+          'feedbackReviewedVersion', rows.feedback_reviewed_version
+        ) ORDER BY rows.created_at DESC, rows.assignment_id DESC)
+        FROM (
+          SELECT a.id AS assignment_id, a.created_at, a.due_at,
+                 s.version AS submission_version,
+                 feedback.updated_at AS feedback_updated_at,
+                 feedback.reviewed_version AS feedback_reviewed_version
+          FROM assignments a
+          JOIN assignment_targets t ON t.assignment_id = a.id
+          LEFT JOIN submissions s
+            ON s.assignment_id = a.id AND s.student_id = t.student_id
+          LEFT JOIN LATERAL (
+            SELECT entry.updated_at, entry.reviewed_version
+            FROM (
+              SELECT f.updated_at, f.reviewed_version
+              FROM submission_feedback f WHERE f.submission_id = s.id
+              UNION ALL
+              SELECT f.updated_at, f.reviewed_version
+              FROM submission_answer_feedback f WHERE f.submission_id = s.id
+            ) entry
+            ORDER BY entry.updated_at DESC LIMIT 1
+          ) feedback ON true
+          WHERE t.student_id = v_student_id AND a.status = 'published'
+        ) rows
+      ), '[]'::jsonb);
+
+    WHEN 'list_reminder_reads' THEN
+      v_student_id := (p_payload->>'studentId')::BIGINT;
+      RETURN COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'assignmentId', r.assignment_id,
+          'kind', r.kind,
+          'sourceVersion', r.source_version
+        ))
+        FROM student_reminder_reads r WHERE r.student_id = v_student_id
+      ), '[]'::jsonb);
+
+    WHEN 'mark_reminder_read' THEN
+      INSERT INTO student_reminder_reads (
+        student_id, assignment_id, kind, source_version, read_at
+      ) VALUES (
+        (p_payload->>'studentId')::BIGINT,
+        (p_payload->>'assignmentId')::BIGINT,
+        p_payload->>'kind',
+        p_payload->>'sourceVersion',
+        (p_payload->>'readAt')::BIGINT
+      )
+      ON CONFLICT (student_id, assignment_id, kind) DO UPDATE SET
+        source_version = EXCLUDED.source_version,
+        read_at = EXCLUDED.read_at;
+      RETURN 'true'::jsonb;
+
     WHEN 'save_student_import_preview' THEN
       INSERT INTO student_import_previews (
         token_hash, owner_session_hash, class_id, file_sha256,
@@ -685,6 +746,9 @@ BEGIN
     'target_assignment',
     'save_submission_with_images',
     'save_submission_feedback',
+    'list_reminder_inputs',
+    'list_reminder_reads',
+    'mark_reminder_read',
     'save_student_import_preview',
     'student_import_preview',
     'consume_student_import_preview',

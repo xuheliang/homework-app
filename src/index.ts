@@ -42,6 +42,7 @@ import {
   readRosterRows,
   rosterErrorsCsv,
 } from "./roster-import";
+import { deriveReminders, type ReminderKind } from "./reminders";
 import {
   assignmentStatus,
   changeStudentPassword,
@@ -60,11 +61,14 @@ import {
   discardReferencedQueuedImageKeys,
   listAdminAssignments,
   listClasses,
+  listReminderInputs,
+  listReminderReads,
   listStudentAssignments,
   listStudents,
   insertStudents,
   markImageDeletesFailed,
   markImageDeletesSucceeded,
+  markReminderRead,
   queuedImageKeys,
   queueImageDeletionKeys,
   saveSubmissionWithImages,
@@ -462,6 +466,53 @@ async function downloadStudentImportErrors(
       "cache-control": "no-store",
     },
   });
+}
+
+async function reminderInbox(env: Env, studentId: number, now = Date.now()) {
+  const [assignments, reads] = await Promise.all([
+    listReminderInputs(env.DB, studentId),
+    listReminderReads(env.DB, studentId),
+  ]);
+  const reminders = deriveReminders({ now, assignments, reads });
+  return {
+    reminders,
+    unreadCount: reminders.filter((reminder) => reminder.unread).length,
+  };
+}
+
+async function listReminders(request: Request, env: Env): Promise<Response> {
+  const session = requireRole(await getSession(request, env), "student");
+  return json(await reminderInbox(env, session.studentId!));
+}
+
+async function readReminder(request: Request, env: Env): Promise<Response> {
+  requireSameOrigin(request);
+  const session = requireRole(await getSession(request, env), "student");
+  const body = await readJsonObject(request);
+  const assignmentId = positiveId(body.assignmentId, "作业编号");
+  const kinds: ReminderKind[] = ["new_assignment", "due_soon", "overdue", "feedback_updated"];
+  if (!kinds.includes(body.kind as ReminderKind)
+    || typeof body.sourceVersion !== "string"
+    || body.sourceVersion.length < 1
+    || body.sourceVersion.length > 100) {
+    throw new ApiError(400, "提醒回执无效");
+  }
+  const kind = body.kind as ReminderKind;
+  const now = Date.now();
+  const current = await reminderInbox(env, session.studentId!, now);
+  const reminder = current.reminders.find((item) =>
+    item.assignmentId === assignmentId && item.kind === kind);
+  if (!reminder || reminder.sourceVersion !== body.sourceVersion) {
+    throw new ApiError(409, "提醒内容已更新，请刷新后重试");
+  }
+  await markReminderRead(env.DB, {
+    studentId: session.studentId!,
+    assignmentId,
+    kind,
+    sourceVersion: reminder.sourceVersion,
+    readAt: now,
+  });
+  return json(await reminderInbox(env, session.studentId!, now));
 }
 
 async function removeStudent(
@@ -904,6 +955,12 @@ export async function handleRequest(
       }
       if (request.method === "PATCH" && url.pathname === "/api/me/password") {
         return await updateMyPassword(request, env);
+      }
+      if (request.method === "GET" && url.pathname === "/api/reminders") {
+        return await listReminders(request, env);
+      }
+      if (request.method === "POST" && url.pathname === "/api/reminders/read") {
+        return await readReminder(request, env);
       }
       if (url.pathname === "/api/admin/classes") {
         if (request.method === "GET") return await classesOverview(request, env);

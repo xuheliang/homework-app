@@ -134,6 +134,9 @@ describe("CloudBase classroom workflows migration", () => {
     expect(classroomSql).toMatch(/'answers', COALESCE/i);
     expect(classroomSql).toContain("'save_submission_feedback'");
     expect(classroomSql).toMatch(/'isStale'[\s\S]*s\.version/i);
+    for (const operation of ["list_reminder_inputs", "list_reminder_reads", "mark_reminder_read"]) {
+      expect(classroomSql).toContain(`'${operation}'`);
+    }
     expect(classroomSql).toContain("homework_classroom_operation(p_operation, p_payload)");
     expect(classroomSql).toContain("'__homework_rpc_result'");
   });

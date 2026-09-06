@@ -1,6 +1,7 @@
 import { isCloudBaseDatabase, type HomeworkDatabase } from "./platform";
 import type { RosterPreview, RosterRow } from "./roster-import";
 import type { QuestionInput } from "./classroom-domain";
+import type { ReminderKind, ReminderRead, ReminderSource } from "./reminders";
 
 export interface StudentView {
   id: number;
@@ -442,6 +443,104 @@ export async function deleteExpiredStudentImportPreviews(
       )`,
   ).bind(now, Math.max(1, Math.min(500, Math.trunc(limit)))).run();
   return result.meta.changes ?? 0;
+}
+
+interface ReminderSourceRow {
+  assignment_id: number;
+  created_at: number;
+  due_at: number;
+  submission_version: number | null;
+  feedback_updated_at: number | null;
+  feedback_reviewed_version: number | null;
+}
+
+export async function listReminderInputs(
+  db: HomeworkDatabase,
+  studentId: number,
+): Promise<ReminderSource[]> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<ReminderSource[]>("list_reminder_inputs", { studentId });
+  }
+  const result = await db.prepare(
+    `SELECT a.id AS assignment_id, a.created_at, a.due_at,
+            s.version AS submission_version,
+            (
+              SELECT updated_at FROM (
+                SELECT f.updated_at FROM submission_feedback f WHERE f.submission_id = s.id
+                UNION ALL
+                SELECT f.updated_at FROM submission_answer_feedback f WHERE f.submission_id = s.id
+              ) ORDER BY updated_at DESC LIMIT 1
+            ) AS feedback_updated_at,
+            (
+              SELECT reviewed_version FROM (
+                SELECT f.reviewed_version, f.updated_at
+                  FROM submission_feedback f WHERE f.submission_id = s.id
+                UNION ALL
+                SELECT f.reviewed_version, f.updated_at
+                  FROM submission_answer_feedback f WHERE f.submission_id = s.id
+              ) ORDER BY updated_at DESC LIMIT 1
+            ) AS feedback_reviewed_version
+       FROM assignments a
+       JOIN assignment_targets t ON t.assignment_id = a.id
+       LEFT JOIN submissions s
+         ON s.assignment_id = a.id AND s.student_id = t.student_id
+      WHERE t.student_id = ? AND a.status = 'published'
+      ORDER BY a.created_at DESC, a.id DESC`,
+  ).bind(studentId).all<ReminderSourceRow>();
+  return result.results.map((row) => ({
+    assignmentId: row.assignment_id,
+    createdAt: row.created_at,
+    dueAt: row.due_at,
+    submissionVersion: row.submission_version,
+    feedbackUpdatedAt: row.feedback_updated_at,
+    feedbackReviewedVersion: row.feedback_reviewed_version,
+  }));
+}
+
+export async function listReminderReads(
+  db: HomeworkDatabase,
+  studentId: number,
+): Promise<ReminderRead[]> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<ReminderRead[]>("list_reminder_reads", { studentId });
+  }
+  const result = await db.prepare(
+    `SELECT assignment_id, kind, source_version
+       FROM student_reminder_reads WHERE student_id = ?`,
+  ).bind(studentId).all<{
+    assignment_id: number;
+    kind: ReminderKind;
+    source_version: string;
+  }>();
+  return result.results.map((row) => ({
+    assignmentId: row.assignment_id,
+    kind: row.kind,
+    sourceVersion: row.source_version,
+  }));
+}
+
+export async function markReminderRead(
+  db: HomeworkDatabase,
+  input: ReminderRead & { studentId: number; readAt: number },
+): Promise<void> {
+  if (isCloudBaseDatabase(db)) {
+    await db.call("mark_reminder_read", { ...input });
+    return;
+  }
+  await db.prepare(
+    `INSERT INTO student_reminder_reads
+      (student_id, assignment_id, kind, source_version, read_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(student_id, assignment_id, kind) DO UPDATE SET
+       source_version = excluded.source_version,
+       read_at = excluded.read_at`,
+  ).bind(
+    input.studentId,
+    input.assignmentId,
+    input.kind,
+    input.sourceVersion,
+    input.readAt,
+  ).run();
 }
 
 export async function createSessionRecord(
