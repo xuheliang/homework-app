@@ -93,6 +93,38 @@ ALTER TABLE submission_images
 CREATE INDEX idx_submission_images_submission
   ON submission_images(submission_id, position);
 
+CREATE OR REPLACE FUNCTION homework_assignment_json(p_assignment_id BIGINT)
+RETURNS JSONB
+LANGUAGE SQL
+STABLE
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+  SELECT jsonb_build_object(
+    'id', a.id,
+    'content', a.content,
+    'dueAt', a.due_at,
+    'createdAt', a.created_at,
+    'updatedAt', a.updated_at,
+    'status', a.status,
+    'archivedFromStatus', a.archived_from_status,
+    'statusChangedAt', CASE WHEN a.status_changed_at = 0 THEN a.updated_at ELSE a.status_changed_at END,
+    'questions', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'id', q.id,
+        'position', q.position,
+        'prompt', q.prompt,
+        'required', q.required,
+        'maxChars', q.max_chars
+      ) ORDER BY q.position)
+      FROM assignment_questions q
+      WHERE q.assignment_id = a.id
+    ), '[]'::jsonb)
+  )
+  FROM assignments a
+  WHERE a.id = p_assignment_id;
+$$;
+
 CREATE OR REPLACE FUNCTION homework_class_json(p_class_id BIGINT)
 RETURNS JSONB
 LANGUAGE SQL
@@ -252,6 +284,17 @@ BEGIN
       WHERE s.id IN (
         SELECT value::BIGINT FROM jsonb_array_elements_text(p_payload->'studentIds')
       );
+      INSERT INTO assignment_questions (
+        assignment_id, position, prompt, required, max_chars
+      )
+      SELECT
+        v_assignment_id,
+        (entry.ordinality - 1)::INTEGER,
+        entry.item->>'prompt',
+        (entry.item->>'required')::BOOLEAN,
+        (entry.item->>'maxChars')::INTEGER
+      FROM jsonb_array_elements(COALESCE(p_payload->'questions', '[]'::jsonb))
+        WITH ORDINALITY AS entry(item, ordinality);
       RETURN homework_assignment_json(v_assignment_id);
 
     WHEN 'assignment_status' THEN

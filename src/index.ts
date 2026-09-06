@@ -27,7 +27,12 @@ import {
   putImagesWithRollback,
   runWithImageCleanupOnError,
 } from "./image-store";
-import { MAX_STUDENTS, parseClassName } from "./classroom-domain";
+import {
+  MAX_STUDENTS,
+  parseClassName,
+  parseQuestions,
+  parseTargetSelection,
+} from "./classroom-domain";
 import {
   classifyRosterRows,
   hashImportToken,
@@ -61,6 +66,7 @@ import {
   queueImageDeletionKeys,
   saveSubmissionWithImages,
   resetStudentPassword,
+  resolveAssignmentTargets,
   moveStudentToClass,
   renameClass,
   saveStudentImportPreview,
@@ -556,9 +562,34 @@ async function addAssignment(request: Request, env: Env): Promise<Response> {
   const body = await readJsonObject(request);
   const content = assignmentContent(body.content)!;
   const dueAt = assignmentDueAt(body.dueAt)!;
-  const studentIds = assignmentStudentIds(body.studentIds);
+  const questions = parseQuestions(body.questions);
+  const classIds = parseTargetSelection(body.classIds ?? [], true);
+  const legacyStudentIds = body.studentIds === undefined
+    ? []
+    : parseTargetSelection(body.studentIds, true);
+  const explicitStudentIds = body.includeStudentIds === undefined
+    ? []
+    : parseTargetSelection(body.includeStudentIds, true);
+  const includeStudentIds = parseTargetSelection(
+    [...legacyStudentIds, ...explicitStudentIds],
+    true,
+  );
+  const excludeStudentIds = body.excludeStudentIds === undefined
+    ? []
+    : parseTargetSelection(body.excludeStudentIds, true);
+  if (classIds.length > 0) {
+    const existingClasses = new Set((await listClasses(env.DB)).map((item) => item.id));
+    if (classIds.some((classId) => !existingClasses.has(classId))) {
+      throw new ApiError(400, "选中的班级不存在");
+    }
+  }
+  const studentIds = parseTargetSelection(await resolveAssignmentTargets(env.DB, {
+    classIds,
+    includeStudentIds,
+    excludeStudentIds,
+  }));
   try {
-    const assignment = await createAssignmentRecord(env.DB, content, dueAt, studentIds);
+    const assignment = await createAssignmentRecord(env.DB, content, dueAt, studentIds, questions);
     return json({ assignment }, 201);
   } catch (error) {
     if (error instanceof Error && error.message === "INVALID_TARGETS") {
@@ -577,6 +608,9 @@ async function editAssignment(
   await requireAdmin(request, env);
   const assignmentId = parseAssignmentId(assignmentIdText);
   const body = await readJsonObject(request);
+  if (Object.prototype.hasOwnProperty.call(body, "questions")) {
+    throw new ApiError(409, "简答题发布后不能修改");
+  }
   const content = assignmentContent(body.content, true);
   const dueAt = assignmentDueAt(body.dueAt, true);
   if (content === undefined && dueAt === undefined) {

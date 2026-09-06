@@ -1,5 +1,6 @@
 import { isCloudBaseDatabase, type HomeworkDatabase } from "./platform";
 import type { RosterPreview, RosterRow } from "./roster-import";
+import type { QuestionInput } from "./classroom-domain";
 
 export interface StudentView {
   id: number;
@@ -626,6 +627,20 @@ export type AssignmentStatus = "published" | "withdrawn" | "archived";
 export type AssignmentScope = "current" | "archived";
 export type AssignmentStateAction = "withdraw" | "publish" | "archive" | "unarchive";
 
+export interface AssignmentQuestionView extends QuestionInput {
+  id: number;
+  position: number;
+}
+
+interface AssignmentQuestionRow {
+  id: number;
+  assignment_id: number;
+  position: number;
+  prompt: string;
+  required: number;
+  max_chars: number;
+}
+
 interface AssignmentRow {
   id: number;
   content: string;
@@ -652,6 +667,7 @@ export interface AssignmentView {
   status: AssignmentStatus;
   archivedFromStatus: Exclude<AssignmentStatus, "archived"> | null;
   statusChangedAt: number;
+  questions: AssignmentQuestionView[];
   total?: number;
   submitted?: number;
   missing?: number;
@@ -667,6 +683,7 @@ export interface AssignmentView {
 function assignmentView(
   row: AssignmentRow,
   imagesBySubmission = new Map<number, SubmissionImageView[]>(),
+  questionsByAssignment = new Map<number, AssignmentQuestionView[]>(),
 ): AssignmentView {
   const total = row.total;
   const submitted = row.submitted;
@@ -679,6 +696,7 @@ function assignmentView(
     status: row.status,
     archivedFromStatus: row.archived_from_status,
     statusChangedAt: row.status_changed_at === 0 ? row.updated_at : row.status_changed_at,
+    questions: questionsByAssignment.get(row.id) ?? [],
     ...(total === undefined ? {} : { total }),
     ...(submitted === undefined ? {} : { submitted, missing: total! - submitted }),
     ...(row.submission_id === undefined
@@ -697,17 +715,48 @@ function assignmentView(
   };
 }
 
+async function loadAssignmentQuestions(
+  db: D1Database,
+  assignmentIds: number[],
+): Promise<Map<number, AssignmentQuestionView[]>> {
+  const uniqueIds = [...new Set(assignmentIds)];
+  const result = new Map<number, AssignmentQuestionView[]>();
+  if (uniqueIds.length === 0) return result;
+  const placeholders = uniqueIds.map(() => "?").join(",");
+  const rows = await db.prepare(
+    `SELECT id, assignment_id, position, prompt, required, max_chars
+       FROM assignment_questions
+      WHERE assignment_id IN (${placeholders})
+      ORDER BY assignment_id, position`,
+  ).bind(...uniqueIds).all<AssignmentQuestionRow>();
+  for (const row of rows.results) {
+    const question = {
+      id: row.id,
+      position: row.position,
+      prompt: row.prompt,
+      required: row.required === 1,
+      maxChars: row.max_chars,
+    };
+    const current = result.get(row.assignment_id) ?? [];
+    current.push(question);
+    result.set(row.assignment_id, current);
+  }
+  return result;
+}
+
 export async function createAssignmentRecord(
   db: HomeworkDatabase,
   content: string,
   dueAt: number,
   studentIds: number[],
+  questions: QuestionInput[] = [],
 ): Promise<AssignmentView> {
   if (isCloudBaseDatabase(db)) {
     return db.call<AssignmentView>("create_assignment", {
       content,
       dueAt,
       studentIds,
+      questions,
       now: Date.now(),
     });
   }
@@ -731,20 +780,32 @@ export async function createAssignmentRecord(
     .first<AssignmentRow>();
   if (!inserted) throw new Error("ASSIGNMENT_INSERT_FAILED");
   try {
-    await db.batch(
-      studentIds.map((studentId) =>
+    await db.batch([
+      ...studentIds.map((studentId) =>
         db.prepare(
           `INSERT INTO assignment_targets
             (assignment_id, student_id, created_at, class_id_at_publish)
            VALUES (?, ?, ?, ?)`,
         ).bind(inserted.id, studentId, now, classByStudent.get(studentId) ?? null),
       ),
-    );
+      ...questions.map((question, position) => db.prepare(
+        `INSERT INTO assignment_questions
+          (assignment_id, position, prompt, required, max_chars)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).bind(
+        inserted.id,
+        position,
+        question.prompt,
+        question.required ? 1 : 0,
+        question.maxChars,
+      )),
+    ]);
   } catch (error) {
     await db.prepare("DELETE FROM assignments WHERE id = ?").bind(inserted.id).run();
     throw error;
   }
-  return assignmentView(inserted);
+  const questionMap = await loadAssignmentQuestions(db, [inserted.id]);
+  return assignmentView(inserted, undefined, questionMap);
 }
 
 export async function listAdminAssignments(
@@ -769,7 +830,8 @@ export async function listAdminAssignments(
       GROUP BY a.id
       ORDER BY a.created_at DESC, a.id DESC`,
   ).all<AssignmentRow>();
-  return result.results.map((row) => assignmentView(row));
+  const questions = await loadAssignmentQuestions(db, result.results.map((row) => row.id));
+  return result.results.map((row) => assignmentView(row, undefined, questions));
 }
 
 export async function listStudentAssignments(
@@ -796,7 +858,8 @@ export async function listStudentAssignments(
     db,
     result.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
   );
-  return result.results.map((row) => assignmentView(row, images));
+  const questions = await loadAssignmentQuestions(db, result.results.map((row) => row.id));
+  return result.results.map((row) => assignmentView(row, images, questions));
 }
 
 interface StatusRow {
@@ -849,6 +912,7 @@ export async function assignmentStatus(db: HomeworkDatabase, assignmentId: numbe
     db,
     rows.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
   );
+  const questions = await loadAssignmentQuestions(db, [assignmentId]);
   const students = rows.results.map((row) => ({
     id: row.id,
     name: row.display_name,
@@ -869,7 +933,7 @@ export async function assignmentStatus(db: HomeworkDatabase, assignmentId: numbe
   }));
   const submitted = students.filter((student) => student.status === "submitted").length;
   return {
-    assignment: assignmentView(assignment),
+    assignment: assignmentView(assignment, undefined, questions),
     summary: { total: students.length, submitted, missing: students.length - submitted },
     students,
   };
@@ -929,7 +993,8 @@ export async function updateAssignmentRecord(
       .first<{ id: number }>();
     return existing ? "INVALID_STATE" : "NOT_FOUND";
   }
-  return assignmentView(updated);
+  const questions = await loadAssignmentQuestions(db, [assignmentId]);
+  return assignmentView(updated, undefined, questions);
 }
 
 export async function transitionAssignment(
@@ -981,7 +1046,9 @@ export async function transitionAssignment(
   )
     .bind(status, archivedFromStatus, now, now, assignmentId, current.status)
     .first<AssignmentRow>();
-  return updated ? assignmentView(updated) : "INVALID_STATE";
+  if (!updated) return "INVALID_STATE";
+  const questions = await loadAssignmentQuestions(db, [assignmentId]);
+  return assignmentView(updated, undefined, questions);
 }
 
 export type DeleteArchivedAssignmentResult = "NOT_FOUND" | "INVALID_STATE" | "DELETED";
