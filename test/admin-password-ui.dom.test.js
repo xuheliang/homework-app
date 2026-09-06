@@ -56,6 +56,7 @@ describe("teacher password reset control", () => {
           if (path === "/api/admin/students") {
             return json({ students: [{ id: 7, loginName: "lisi", displayName: "李四", createdAt: 1 }] });
           }
+          if (path === "/api/admin/classes") return json({ classes: [], unassignedCount: 1 });
           if (path === "/api/assignments") return json({ assignments: [] });
           if (path === "/api/admin/students/7/reset-password" && options.method === "POST") {
             resetCalls += 1;

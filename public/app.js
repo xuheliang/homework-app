@@ -19,8 +19,31 @@ import {
   shouldApplyAdminActionEffect,
 } from "./assignment-ui.js";
 import { installImagePreview } from "./image-preview.js";
+import {
+  cleanupConfirmationState,
+  findStudentMatch,
+  importPreviewPresentation,
+  questionDraftStatus,
+} from "./classroom-ui.js";
+import {
+  buildAnswerPayload,
+  feedbackLabel,
+  galleryLinkRequest,
+  reminderReadRequest,
+  sortReminders,
+} from "./submission-ui.js";
 
-const state = { user: null, students: [], assignments: [] };
+const state = {
+  user: null,
+  students: [],
+  classes: [],
+  assignments: [],
+  reminders: [],
+  unreadReminders: 0,
+  studentClassFilter: "all",
+  importPreview: null,
+  cleanupPreview: null,
+};
 const preparedImages = new WeakMap();
 const previewUrls = new WeakMap();
 const selectionVersions = new WeakMap();
@@ -35,6 +58,8 @@ const loginControlTokens = createControlOperationTokens();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
 const passwordChangeLock = createAsyncLock();
+const GALLERY_THUMBNAIL_QUERY = "kind=thumbnail";
+const GALLERY_ORIGINAL_QUERY = "kind=original";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -51,9 +76,10 @@ function escapeHtml(value) {
 function safeImageUrl(value) {
   try {
     const url = new URL(String(value ?? ""), window.location.origin);
-    return url.origin === window.location.origin && url.pathname.startsWith("/api/")
-      ? url.pathname + url.search + url.hash
-      : "";
+    if (url.origin === window.location.origin && url.pathname.startsWith("/api/")) {
+      return url.pathname + url.search + url.hash;
+    }
+    return url.protocol === "https:" ? url.href : "";
   } catch {
     return "";
   }
@@ -67,7 +93,11 @@ async function api(path, options = {}) {
     : contentType.includes("application/json")
       ? await response.json()
       : await response.text();
-  if (!response.ok) throw new Error(body?.error || `请求失败（${response.status}）`);
+  if (!response.ok) {
+    const error = new Error(body?.error || `请求失败（${response.status}）`);
+    error.status = response.status;
+    throw error;
+  }
   return body;
 }
 
@@ -146,7 +176,13 @@ function startAuthTransition() {
     button.disabled = false;
   });
   cleanupLiveSubmissionForms();
+  state.reminders = [];
+  state.unreadReminders = 0;
+  state.importPreview = null;
+  state.cleanupPreview = null;
   if ($("#password-dialog")?.open) $("#password-dialog").close();
+  if ($("#import-preview-dialog")?.open) $("#import-preview-dialog").close();
+  if ($("#status-dialog")?.open) $("#status-dialog").close();
   return authEpoch;
 }
 
@@ -228,16 +264,19 @@ function isAdminScopeResponseCurrent(authEpoch, ticket) {
 }
 
 async function loadAdmin(authEpoch = authGeneration.current(), ticket = adminScopeController.beginLoad()) {
-  const [students, assignments] = await Promise.all([
+  const [students, assignments, classes] = await Promise.all([
     api("/api/admin/students"),
     api(ticket.endpoint),
+    api("/api/admin/classes"),
   ]);
   if (!isAdminScopeResponseCurrent(authEpoch, ticket)) return;
   const assignmentView = adminAssignmentScopeState.succeed(ticket.scope, assignments.assignments);
   state.students = students.students;
+  state.classes = classes.classes;
   state.assignments = assignmentView.assignments;
   renderAdminSummary();
   renderStudentTargets();
+  renderClassroomControls(classes.unassignedCount);
   renderStudentList();
   renderAdminAssignments();
 }
@@ -309,28 +348,114 @@ function renderAdminSummary() {
 
 function renderStudentTargets() {
   const container = $("#assignment-targets");
+  const classContainer = $("#assignment-class-targets");
+  classContainer.innerHTML = state.classes.length
+    ? state.classes.map((classView) => `
+      <label class="check-item class-target-item">
+        <input type="checkbox" name="classIds" value="${classView.id}" />
+        <span>${escapeHtml(classView.name)} · ${classView.studentCount} 人</span>
+      </label>
+    `).join("")
+    : '<div class="empty-note">还没有班级，可直接指定学生</div>';
   if (state.students.length === 0) {
-    container.innerHTML = '<div class="empty-note">先到“学生名单”中添加学生</div>';
+    container.innerHTML = '<div class="empty-note">先到“班级与学生”中添加学生</div>';
     return;
   }
   container.innerHTML = state.students.map((student) => `
     <label class="check-item">
       <input type="checkbox" name="studentIds" value="${student.id}" />
-      <span>${escapeHtml(student.displayName)}</span>
+      <span>${escapeHtml(student.displayName)}${student.className ? ` · ${escapeHtml(student.className)}` : " · 未分班"}</span>
     </label>
   `).join("");
+  $$("input[name=classIds]", classContainer).forEach((input) => input.addEventListener("change", syncAssignmentStudentTargets));
+  $$("input[name=studentIds]", container).forEach((input) => input.addEventListener("change", () => {
+    input.dataset.touched = "true";
+    updateAssignmentTargetSummary();
+  }));
+  updateAssignmentTargetSummary();
+}
+
+function selectedAssignmentClassIds() {
+  return new Set($$("#assignment-class-targets input[name=classIds]:checked").map((input) => Number(input.value)));
+}
+
+function syncAssignmentStudentTargets() {
+  const selectedClasses = selectedAssignmentClassIds();
+  $$("#assignment-targets input[name=studentIds]").forEach((input) => {
+    if (input.dataset.touched === "true") return;
+    const student = state.students.find((item) => Number(item.id) === Number(input.value));
+    input.checked = Boolean(student?.classId && selectedClasses.has(Number(student.classId)));
+  });
+  updateAssignmentTargetSummary();
+}
+
+function updateAssignmentTargetSummary() {
+  const selected = $$("#assignment-targets input[name=studentIds]:checked").length;
+  $("#assignment-target-summary").textContent = `${selected} 人`;
+}
+
+function renderClassroomControls(unassignedCount = state.students.filter((student) => !student.classId).length) {
+  const classList = $("#class-list");
+  classList.innerHTML = `
+    <button class="class-chip ${state.studentClassFilter === "all" ? "active" : ""}" type="button" data-class-filter="all">全部 ${state.students.length}</button>
+    <button class="class-chip ${state.studentClassFilter === "unassigned" ? "active" : ""}" type="button" data-class-filter="unassigned">未分班 ${unassignedCount}</button>
+    ${state.classes.map((classView) => `
+      <div class="class-chip-group">
+        <button class="class-chip ${String(state.studentClassFilter) === String(classView.id) ? "active" : ""}" type="button" data-class-filter="${classView.id}">${escapeHtml(classView.name)} ${classView.studentCount}</button>
+        <button class="class-mini-action rename-class" type="button" data-id="${classView.id}" data-name="${escapeHtml(classView.name)}" aria-label="重命名 ${escapeHtml(classView.name)}">改</button>
+        <button class="class-mini-action delete-class danger-text" type="button" data-id="${classView.id}" data-name="${escapeHtml(classView.name)}" aria-label="删除 ${escapeHtml(classView.name)}">删</button>
+      </div>
+    `).join("")}
+  `;
+  const filters = $("#student-class-filters");
+  filters.innerHTML = `
+    <button class="class-filter ${state.studentClassFilter === "all" ? "active" : ""}" type="button" data-class-filter="all">全部</button>
+    <button class="class-filter ${state.studentClassFilter === "unassigned" ? "active" : ""}" type="button" data-class-filter="unassigned">未分班</button>
+    ${state.classes.map((classView) => `<button class="class-filter ${String(state.studentClassFilter) === String(classView.id) ? "active" : ""}" type="button" data-class-filter="${classView.id}">${escapeHtml(classView.name)}</button>`).join("")}
+  `;
+  const rosterClass = $("#roster-class");
+  const previous = rosterClass.value;
+  rosterClass.innerHTML = state.classes.length
+    ? `<option value="">请选择班级</option>${state.classes.map((classView) => `<option value="${classView.id}">${escapeHtml(classView.name)}</option>`).join("")}`
+    : '<option value="">请先新建班级</option>';
+  if ([...rosterClass.options].some((option) => option.value === previous)) rosterClass.value = previous;
+  $$('[data-class-filter]', classList).concat($$('[data-class-filter]', filters)).forEach((button) => {
+    button.addEventListener("click", () => {
+      state.studentClassFilter = button.dataset.classFilter;
+      renderClassroomControls(unassignedCount);
+      renderStudentList();
+    });
+  });
+  $$(".rename-class", classList).forEach((button) => button.addEventListener("click", () => renameClass(button)));
+  $$(".delete-class", classList).forEach((button) => button.addEventListener("click", () => removeClass(button)));
 }
 
 function renderStudentList() {
   const container = $("#student-list");
-  if (state.students.length === 0) {
+  const query = $("#student-search").value.trim().toLowerCase();
+  const students = state.students.filter((student) => {
+    const matchesClass = state.studentClassFilter === "all"
+      || (state.studentClassFilter === "unassigned" && !student.classId)
+      || String(student.classId) === String(state.studentClassFilter);
+    const matchesQuery = !query
+      || student.displayName.toLowerCase().includes(query)
+      || student.loginName.toLowerCase().includes(query);
+    return matchesClass && matchesQuery;
+  });
+  if (students.length === 0) {
     container.innerHTML = '<div class="empty-note">名单还是空的</div>';
     return;
   }
-  container.innerHTML = state.students.map((student, index) => `
-    <div class="student-row">
-      <div><strong>${String(index + 1).padStart(2, "0")} · ${escapeHtml(student.displayName)}</strong><small>账号：${escapeHtml(student.loginName)}</small></div>
+  container.innerHTML = students.map((student, index) => `
+    <div class="student-row" data-student-id="${student.id}">
+      <div><strong>${String(index + 1).padStart(2, "0")} · ${escapeHtml(student.displayName)}</strong><small>账号：${escapeHtml(student.loginName)} · ${escapeHtml(student.className || "未分班")}</small></div>
       <div class="student-row-actions">
+        <label class="student-class-select-label">班级
+          <select class="student-class-select" data-id="${student.id}">
+            <option value="" ${student.classId == null ? "selected" : ""}>未分班</option>
+            ${state.classes.map((classView) => `<option value="${classView.id}" ${student.classId === classView.id ? "selected" : ""}>${escapeHtml(classView.name)}</option>`).join("")}
+          </select>
+        </label>
         <button class="text-button reset-student-password" type="button" data-id="${student.id}" data-name="${escapeHtml(student.displayName)}">重置密码</button>
         <button class="text-button delete-student danger-text" type="button" data-id="${student.id}" data-name="${escapeHtml(student.displayName)}">移除</button>
       </div>
@@ -341,6 +466,9 @@ function renderStudentList() {
   });
   $$(".delete-student", container).forEach((button) => {
     button.addEventListener("click", () => deleteStudent(button));
+  });
+  $$(".student-class-select", container).forEach((select) => {
+    select.addEventListener("change", () => moveStudentToClass(select));
   });
 }
 
@@ -415,7 +543,13 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
   const loadEpoch = studentLoadGeneration.next();
   let result;
   try {
-    result = await api("/api/assignments");
+    const [assignments, reminders] = await Promise.all([
+      api("/api/assignments"),
+      api("/api/reminders").catch(() => ({ reminders: [], unreadCount: 0 })),
+    ]);
+    result = assignments;
+    state.reminders = reminders.reminders;
+    state.unreadReminders = reminders.unreadCount;
   } catch (error) {
     if (isStudentSessionCurrent(authEpoch) && studentLoadGeneration.isCurrent(loadEpoch)) {
       cleanupLiveSubmissionForms();
@@ -426,6 +560,7 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
   }
   if (!isStudentSessionCurrent(authEpoch) || !studentLoadGeneration.isCurrent(loadEpoch)) return;
   state.assignments = result.assignments;
+  renderReminders();
   const container = $("#student-assignment-list");
   cleanupSubmissionForms(container);
   if (state.assignments.length === 0) {
@@ -433,7 +568,7 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
     return;
   }
   container.innerHTML = state.assignments.map((assignment, index) => `
-    <article class="assignment-card student-card">
+    <article class="assignment-card student-card" data-assignment-id="${assignment.id}">
       <div class="assignment-index">${String(index + 1).padStart(2, "0")}</div>
       <div class="assignment-main">
         <h4>${escapeHtml(assignment.content)}</h4>
@@ -442,8 +577,10 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
           ${assignmentBadge(assignment)}
           ${assignment.submission ? `<span>第 ${assignment.submission.version} 次提交 · ${formatDate(assignment.submission.submittedAt)}</span>` : ""}
         </div>
+        ${renderStudentFeedback(assignment)}
         ${renderSubmissionGallery(assignment.submission)}
         <form class="upload-zone submission-form" data-id="${assignment.id}" data-has-submission="${Boolean(assignment.submission)}">
+          ${renderQuestionAnswers(assignment)}
           <label for="image-${assignment.id}">${assignment.submission ? "重新选择整组图片" : "选择作业图片"}</label>
           <div class="upload-row">
             <input id="image-${assignment.id}" name="images" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple required />
@@ -461,6 +598,7 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
     input.addEventListener("change", () => { handleImageSelection(form); });
     form.addEventListener("submit", submitHomework);
   });
+  loadVisibleGalleryThumbnails(container);
 }
 
 function renderSubmissionGallery(submission) {
@@ -469,16 +607,102 @@ function renderSubmissionGallery(submission) {
   return `
     <section class="submitted-gallery" aria-label="已提交作业图片">
       <p class="gallery-label">已提交 ${images.length} 张图片</p>
-      <div class="image-gallery">
+      <div class="image-gallery lazy-image-gallery" data-submission-id="${submission.id}">
         ${images.map((image, index) => `
-          <a href="${escapeHtml(image.url)}" target="_blank" rel="noopener" class="gallery-image-link">
-            <img src="${escapeHtml(image.thumbnailUrl || image.url)}" alt="已提交作业第 ${index + 1} 张图片" loading="lazy" />
+          <a href="#" target="_blank" rel="noopener" class="gallery-image-link lazy-gallery-link" data-position="${image.position}" data-submission-id="${submission.id}">
+            <span class="image-placeholder" aria-hidden="true">图</span>
+            <img alt="已提交作业第 ${index + 1} 张图片" loading="lazy" hidden />
             <span>第 ${index + 1} 张 ↗</span>
           </a>
         `).join("")}
       </div>
     </section>
   `;
+}
+
+function answerByQuestion(submission, questionId) {
+  return submission?.answers?.find((answer) => Number(answer.questionId) === Number(questionId))?.answer ?? "";
+}
+
+function renderQuestionAnswers(assignment) {
+  if (!assignment.questions?.length) return "";
+  return `<section class="question-answer-section" aria-label="简答题">
+    <h5>简答题</h5>
+    ${assignment.questions.map((question, index) => `
+      <label class="question-answer">
+        <span>${index + 1}. ${escapeHtml(question.prompt)} ${question.required ? '<em class="required-mark">必答</em>' : '<small>选答</small>'}</span>
+        <textarea name="answer-${question.id}" data-question-id="${question.id}" maxlength="${question.maxChars}" ${question.required ? "required" : ""} placeholder="最多 ${question.maxChars} 个字符">${escapeHtml(answerByQuestion(assignment.submission, question.id))}</textarea>
+      </label>
+    `).join("")}
+  </section>`;
+}
+
+function renderStudentFeedback(assignment) {
+  const submission = assignment.submission;
+  const feedback = submission?.feedback;
+  if (!feedback) return "";
+  const comments = new Map((feedback.questionComments ?? []).map((item) => [Number(item.questionId), item.comment]));
+  return `<section class="student-feedback ${feedback.isStale ? "stale" : ""}">
+    <div class="feedback-title"><strong>${feedbackLabel(feedback, submission)}</strong><small>${formatDate(feedback.updatedAt)}</small></div>
+    ${feedback.overallComment ? `<p><b>总评：</b>${escapeHtml(feedback.overallComment)}</p>` : ""}
+    ${assignment.questions.map((question, index) => comments.get(Number(question.id))
+      ? `<p><b>第 ${index + 1} 题：</b>${escapeHtml(comments.get(Number(question.id)))}</p>`
+      : "").join("")}
+  </section>`;
+}
+
+async function loadGalleryThumbnails(gallery) {
+  if (!gallery || gallery.dataset.loaded === "true" || gallery.dataset.loading === "true") return;
+  gallery.dataset.loading = "true";
+  try {
+    const result = await api(galleryLinkRequest(gallery.dataset.submissionId, GALLERY_THUMBNAIL_QUERY.split("=")[1]));
+    const byPosition = new Map(result.images.map((image) => [Number(image.position), safeImageUrl(image.url)]));
+    $$(".lazy-gallery-link", gallery).forEach((link) => {
+      const image = $("img", link);
+      const url = byPosition.get(Number(link.dataset.position));
+      if (!url || !image) return;
+      image.src = url;
+      image.hidden = false;
+      $(".image-placeholder", link)?.remove();
+    });
+    gallery.dataset.loaded = "true";
+  } catch (error) {
+    gallery.innerHTML = `<div class="empty-note">缩略图加载失败：${escapeHtml(error.message)}</div>`;
+  } finally {
+    gallery.dataset.loading = "";
+  }
+}
+
+function loadVisibleGalleryThumbnails(root) {
+  $$(".lazy-image-gallery", root).forEach((gallery) => {
+    if (!("IntersectionObserver" in window)) {
+      loadGalleryThumbnails(gallery);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      loadGalleryThumbnails(gallery);
+    }, { rootMargin: "180px" });
+    observer.observe(gallery);
+  });
+}
+
+async function loadOriginalGalleryLinks(link) {
+  if (link.dataset.originalLoaded === "true") return true;
+  const gallery = link.closest(".lazy-image-gallery");
+  if (!gallery) return false;
+  const result = await api(galleryLinkRequest(gallery.dataset.submissionId, GALLERY_ORIGINAL_QUERY.split("=")[1]));
+  const byPosition = new Map(result.images.map((image) => [Number(image.position), safeImageUrl(image.url)]));
+  $$(".lazy-gallery-link", gallery).forEach((item) => {
+    const url = byPosition.get(Number(item.dataset.position));
+    if (!url) return;
+    item.href = url;
+    item.dataset.originalLoaded = "true";
+    const image = $("img", item);
+    if (image) image.src = url;
+  });
+  return true;
 }
 
 function resetPreparedSubmission(form) {
@@ -524,7 +748,7 @@ function renderPreparedPreviews(form, assets) {
   previewUrls.set(form, urls);
   previewGrid.innerHTML = files.map((file, index) => `
     <figure class="upload-preview-card">
-      <img src="${urls[index]}" alt="待提交第 ${index + 1} 张图片：${escapeHtml(file.name)}" />
+      <img src='${urls[index]}' alt="待提交第 ${index + 1} 张图片：${escapeHtml(file.name)}" />
       <figcaption><strong>第 ${index + 1} 张</strong><span title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span><small>${formatBytes(file.size)}</small></figcaption>
     </figure>
   `).join("");
@@ -581,10 +805,20 @@ async function submitHomework(event) {
     return;
   }
   const data = new FormData();
+  const assignment = state.assignments.find((item) => Number(item.id) === Number(form.dataset.id));
+  const answerValues = Object.fromEntries($$(".question-answer textarea", form).map((input) => [input.dataset.questionId, input.value]));
+  let answers;
+  try {
+    answers = buildAnswerPayload(assignment?.questions ?? [], answerValues);
+  } catch (error) {
+    submissionLock.release(form);
+    return toast(error.message, true);
+  }
   for (const asset of assets) {
     data.append("images", asset.image);
     data.append("thumbnails", asset.thumbnail);
   }
+  data.append("answers", JSON.stringify(answers));
   setSubmissionLocked(form, true);
   setUploadProgress(form, "正在上传…");
   try {
@@ -677,13 +911,14 @@ function renderStatusGallery(student) {
   if (images.length === 0) return "";
   return `
     <section class="status-gallery" aria-label="${escapeHtml(student.name)} 的提交图片">
-      <div class="status-image-grid">
+      <div class="status-image-grid lazy-image-gallery" data-submission-id="${student.submission.id}">
         ${images.map((image, index) => {
-          const url = escapeHtml(safeImageUrl(image.url));
-          const thumbnailUrl = escapeHtml(safeImageUrl(image.thumbnailUrl || image.url));
           const position = index + 1;
-          return `<a href="${url}" target="_blank" rel="noopener" class="status-image-link">
-            <img src="${thumbnailUrl}" alt="${escapeHtml(student.name)} 的第 ${position} 张提交图片" loading="lazy" />
+          const legacyUrl = safeImageUrl(image.url);
+          void legacyUrl;
+          return `<a href="#" target="_blank" rel="noopener" class="status-image-link lazy-gallery-link" data-position="${image.position}" data-submission-id="${student.submission.id}">
+            <span class="image-placeholder" aria-hidden="true">图</span>
+            <img alt="${escapeHtml(student.name)} 的第 ${position} 张提交图片" loading="lazy" hidden />
             <span>第 ${position} 张</span>
           </a>`;
         }).join("")}
@@ -692,14 +927,39 @@ function renderStatusGallery(student) {
   `;
 }
 
+function renderStatusAnswers(assignment, student) {
+  const submission = student.submission;
+  if (!submission) return "";
+  const answers = new Map((submission.answers ?? []).map((item) => [Number(item.questionId), item.answer]));
+  const feedback = submission.feedback;
+  const comments = new Map((feedback?.questionComments ?? []).map((item) => [Number(item.questionId), item.comment]));
+  return `<form class="feedback-form" data-submission-id="${submission.id}" data-version="${submission.version}">
+    ${assignment.questions?.length ? `<div class="review-answer-list">${assignment.questions.map((question, index) => `
+      <div class="review-answer">
+        <p><b>${index + 1}. ${escapeHtml(question.prompt)}</b></p>
+        <blockquote>${escapeHtml(answers.get(Number(question.id)) || "（未作答）")}</blockquote>
+        <label>本题批注
+          <textarea name="question-comment-${question.id}" data-question-id="${question.id}" maxlength="2000" placeholder="可选">${escapeHtml(comments.get(Number(question.id)) ?? "")}</textarea>
+        </label>
+      </div>
+    `).join("")}</div>` : ""}
+    <label>老师总评
+      <textarea name="overallComment" maxlength="2000" placeholder="可选，例如：步骤完整，请注意书写。">${escapeHtml(feedback?.overallComment ?? "")}</textarea>
+    </label>
+    ${feedback?.isStale ? '<p class="feedback-warning">学生已重新提交，当前显示的是上一版本批注；保存前请重新核对。</p>' : ""}
+    <button class="button compact-button save-feedback" type="submit">保存批注</button>
+  </form>`;
+}
+
 async function openStatus(id) {
   const assignment = currentAdminAssignment(id);
   if (!assignment) return toast("这项任务已不在当前列表中，请刷新后重试", true);
   const authEpoch = authGeneration.current();
   const ticket = adminScopeController.current();
   const dialog = $("#status-dialog");
+  dialog.dataset.assignmentId = String(assignment.id);
   $("#dialog-content").innerHTML = '<div class="empty-note">正在核对提交情况…</div>';
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
   try {
     const result = await api(`/api/admin/assignments/${assignment.id}/status`);
     if (!isAdminScopeResponseCurrent(authEpoch, ticket) || !dialog.open) return;
@@ -713,15 +973,50 @@ async function openStatus(id) {
       <div class="status-students">
         ${result.students.map((student) => `
           <div class="status-row">
-            <div class="status-copy"><strong>${escapeHtml(student.name)}</strong><div>${student.status === "missing" ? '<span class="badge danger">未提交</span>' : `<span class="badge ${student.submission.isLate ? "danger" : "success"}">${student.submission.isLate ? "迟交" : "按时提交"}</span> <small>${formatDate(student.submission.submittedAt)} · 第 ${student.submission.version} 次</small>`}</div>${student.submission ? renderStatusGallery(student) : ""}</div>
+            <div class="status-copy"><strong>${escapeHtml(student.name)}</strong><small>${escapeHtml(student.className || "发布时未分班")}</small><div>${student.status === "missing" ? '<span class="badge danger">未提交</span>' : `<span class="badge ${student.submission.isLate ? "danger" : "success"}">${student.submission.isLate ? "迟交" : "按时提交"}</span> <small>${formatDate(student.submission.submittedAt)} · 第 ${student.submission.version} 次</small>`}</div>${student.submission ? `${renderStatusGallery(student)}${renderStatusAnswers(result.assignment, student)}` : ""}</div>
           </div>
         `).join("")}
       </div>
     `;
+    $$(".feedback-form", $("#dialog-content")).forEach((form) => form.addEventListener("submit", saveTeacherFeedback));
+    loadVisibleGalleryThumbnails($("#dialog-content"));
   } catch (error) {
     if (isAdminScopeResponseCurrent(authEpoch, ticket) && dialog.open) {
       $("#dialog-content").innerHTML = `<div class="empty-note">${escapeHtml(error.message)}</div>`;
     }
+  }
+}
+
+async function saveTeacherFeedback(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = $("button[type=submit]", form);
+  const questionComments = $$("[data-question-id]", form).map((input) => ({
+    questionId: Number(input.dataset.questionId),
+    comment: input.value,
+  }));
+  setBusy(button, true);
+  try {
+    await api(`/api/admin/submissions/${form.dataset.submissionId}/feedback`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expectedVersion: Number(form.dataset.version),
+        overallComment: form.elements.overallComment.value,
+        questionComments,
+      }),
+    });
+    toast("批注已保存，学生会收到提醒");
+    const assignmentId = Number($("#status-dialog").dataset.assignmentId);
+    if (Number.isInteger(assignmentId)) await openStatus(assignmentId);
+  } catch (error) {
+    toast(error.message, true);
+    if (error.status === 409) {
+      const assignmentId = Number($("#status-dialog").dataset.assignmentId);
+      if (Number.isInteger(assignmentId)) await openStatus(assignmentId);
+    }
+  } finally {
+    if (form.isConnected) setBusy(button, false);
   }
 }
 
@@ -781,6 +1076,196 @@ async function resetStudentPassword(button) {
   });
 }
 
+async function renameClass(button) {
+  const name = prompt("新的班级名称", button.dataset.name);
+  if (!name || name.trim() === button.dataset.name) return;
+  await executeAdminBusinessMutation({
+    button,
+    mutate: () => api(`/api/admin/classes/${button.dataset.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: name.trim() }),
+    }),
+    successMessage: "班级名称已更新",
+  });
+}
+
+async function removeClass(button) {
+  if (!confirm(`确定删除“${button.dataset.name}”吗？班内学生会移到未分班，历史作业不受影响。`)) return;
+  await executeAdminBusinessMutation({
+    button,
+    mutate: () => api(`/api/admin/classes/${button.dataset.id}`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: "DELETE_CLASS" }),
+    }),
+    onMutationSuccess: () => {
+      if (String(state.studentClassFilter) === String(button.dataset.id)) state.studentClassFilter = "unassigned";
+    },
+    successMessage: "班级已删除，学生已移到未分班",
+  });
+}
+
+async function moveStudentToClass(select) {
+  select.disabled = true;
+  try {
+    await api(`/api/admin/students/${select.dataset.id}/class`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ classId: select.value ? Number(select.value) : null }),
+    });
+    await reloadAdminAfterMutation(authGeneration.current());
+    toast("学生班级已更新，只影响之后发布的作业");
+  } catch (error) {
+    toast(error.error?.message || error.message || "班级调整失败", true);
+    if (select.isConnected) select.disabled = false;
+  }
+}
+
+function addQuestionRow(values = {}) {
+  const builder = $("#question-builder");
+  if ($$(".question-draft", builder).length >= 20) return toast("简答题不能超过 20 道", true);
+  const row = document.createElement("div");
+  row.className = "question-draft";
+  row.innerHTML = `
+    <div class="question-number"></div>
+    <label>题目<input class="question-prompt" maxlength="500" value="${escapeHtml(values.prompt ?? "")}" placeholder="例如：请简要说明解题思路" /></label>
+    <label class="question-limit">答案上限<input class="question-max" type="number" min="1" max="2000" value="${Number(values.maxChars ?? 200)}" /></label>
+    <label class="question-required"><input type="checkbox" class="question-required-input" ${values.required === false ? "" : "checked"} /> 必答</label>
+    <button class="text-button danger-text remove-question" type="button">移除</button>
+  `;
+  builder.append(row);
+  $(".remove-question", row).addEventListener("click", () => {
+    row.remove();
+    renumberQuestions();
+  });
+  renumberQuestions();
+  $(".question-prompt", row).focus();
+}
+
+function renumberQuestions() {
+  $$(".question-draft", $("#question-builder")).forEach((row, index) => {
+    $(".question-number", row).textContent = String(index + 1).padStart(2, "0");
+  });
+}
+
+function collectQuestionDrafts() {
+  return $$(".question-draft", $("#question-builder")).map((row) => ({
+    prompt: $(".question-prompt", row).value.trim(),
+    required: $(".question-required-input", row).checked,
+    maxChars: Number($(".question-max", row).value),
+  }));
+}
+
+function renderImportPreview(result) {
+  state.importPreview = result;
+  const preview = result.preview;
+  const normalized = {
+    ...preview,
+    validRows: preview.importable?.length ?? 0,
+    skippedRows: (preview.fileDuplicates?.length ?? 0) + (preview.existing?.length ?? 0),
+    errorRows: preview.invalid?.length ?? 0,
+  };
+  const presentation = importPreviewPresentation(normalized);
+  $("#import-preview-content").innerHTML = `
+    <p class="import-summary">${escapeHtml(presentation.summary)}</p>
+    <div class="dialog-summary">
+      <div class="dialog-stat"><span>可导入</span><strong>${normalized.validRows}</strong></div>
+      <div class="dialog-stat"><span>重复跳过</span><strong>${normalized.skippedRows}</strong></div>
+      <div class="dialog-stat"><span>格式错误</span><strong>${normalized.errorRows}</strong></div>
+    </div>
+    <p class="form-hint">导入学生的初始密码统一为 1234，学生登录后可自愿修改。</p>
+  `;
+  $("#commit-import").disabled = !presentation.canCommit;
+  const errorLink = $("#import-error-download");
+  errorLink.hidden = normalized.errorRows + normalized.skippedRows === 0;
+  errorLink.href = `/api/admin/student-imports/${encodeURIComponent(result.token)}/errors.csv`;
+  $("#import-preview-dialog").showModal();
+}
+
+function closeImportPreview() {
+  const dialog = $("#import-preview-dialog");
+  if (dialog.open) dialog.close();
+}
+
+function reminderCopy(reminder) {
+  return {
+    new_assignment: ["新作业", "老师发布了一项新任务"],
+    due_soon: ["即将截止", "作业将在 24 小时内截止"],
+    overdue: ["需要补交", "作业已经到期，仍可补交"],
+    feedback_updated: ["老师已批注", "查看老师最新批注"],
+  }[reminder.kind] ?? ["作业提醒", "查看任务详情"];
+}
+
+function renderReminders() {
+  const count = $("#reminder-count");
+  count.textContent = String(state.unreadReminders);
+  count.hidden = state.unreadReminders === 0;
+  const panel = $("#reminder-panel");
+  const reminders = sortReminders(state.reminders);
+  panel.innerHTML = reminders.length
+    ? reminders.map((reminder) => {
+        const assignment = state.assignments.find((item) => Number(item.id) === Number(reminder.assignmentId));
+        const [title, description] = reminderCopy(reminder);
+        return `<button class="reminder-item ${reminder.unread ? "unread" : ""}" type="button" data-assignment-id="${reminder.assignmentId}" data-kind="${escapeHtml(reminder.kind)}" data-source-version="${escapeHtml(reminder.sourceVersion)}">
+          <span><strong>${title}</strong><small>${escapeHtml(assignment?.content ?? description)}</small></span><span aria-hidden="true">→</span>
+        </button>`;
+      }).join("")
+    : '<div class="empty-note">暂时没有提醒</div>';
+  $$(".reminder-item", panel).forEach((button) => button.addEventListener("click", () => openReminder(button)));
+}
+
+async function openReminder(button) {
+  const reminder = state.reminders.find((item) =>
+    Number(item.assignmentId) === Number(button.dataset.assignmentId)
+    && item.kind === button.dataset.kind
+    && String(item.sourceVersion) === button.dataset.sourceVersion);
+  if (reminder?.unread) {
+    try {
+      const result = await api("/api/reminders/read", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(reminderReadRequest(reminder)),
+      });
+      state.reminders = result.reminders;
+      state.unreadReminders = result.unreadCount;
+      renderReminders();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+  $("#reminder-panel").hidden = true;
+  $("#reminder-button").setAttribute("aria-expanded", "false");
+  const card = $(`[data-assignment-id="${Number(button.dataset.assignmentId)}"]`, $("#student-assignment-list"));
+  card?.scrollIntoView({ behavior: "smooth", block: "center" });
+  card?.classList.add("attention-pulse");
+  setTimeout(() => card?.classList.remove("attention-pulse"), 1200);
+}
+
+function previousBeijingMonth() {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit" })
+    .formatToParts(new Date());
+  let year = Number(parts.find((part) => part.type === "year").value);
+  let month = Number(parts.find((part) => part.type === "month").value) - 1;
+  if (month === 0) { year -= 1; month = 12; }
+  return `${year}-${String(month).padStart(2, "0")}`;
+}
+
+function renderCleanupPreview(preview) {
+  state.cleanupPreview = preview;
+  $("#cleanup-result").classList.remove("empty-note");
+  $("#cleanup-result").innerHTML = `
+    <strong>${escapeHtml(preview.month)} 清理预览</strong>
+    <span>${preview.assignments} 项作业 · ${preview.targets} 人次 · ${preview.submissions} 次提交</span>
+    <span>${preview.originals} 张原图 + ${preview.thumbnails} 张缩略图 · ${formatBytes(preview.bytes)}</span>
+  `;
+  const confirmation = cleanupConfirmationState(preview, "");
+  $("#cleanup-confirm").disabled = false;
+  $("#cleanup-confirm").value = "";
+  $("#cleanup-confirm").placeholder = `输入“${confirmation.requiredText}”`;
+  $("#cleanup-delete").disabled = true;
+}
+
 $("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (logoutLock.isLocked()) return;
@@ -827,6 +1312,7 @@ $$(".tab-button").forEach((button) => {
     $$(".tab-button").forEach((item) => item.classList.toggle("active", item === button));
     $("#admin-assignments-panel").hidden = button.dataset.tab !== "assignments";
     $("#admin-students-panel").hidden = button.dataset.tab !== "students";
+    $("#admin-cleanup-panel").hidden = button.dataset.tab !== "cleanup";
   });
 });
 
@@ -869,6 +1355,99 @@ $("#student-form").addEventListener("submit", async (event) => {
   });
 });
 
+$("#class-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = $("button[type=submit]", form);
+  const name = $("#class-name").value.trim();
+  if (!name) return toast("请输入班级名称", true);
+  await executeAdminBusinessMutation({
+    button,
+    mutate: () => api("/api/admin/classes", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
+    onMutationSuccess: () => form.reset(),
+    successMessage: "班级已创建",
+  });
+});
+
+function runStudentSearch() {
+  renderStudentList();
+  const match = findStudentMatch(state.students, $("#student-search").value);
+  if (!match) {
+    if ($("#student-search").value.trim()) toast("没有找到完全匹配的学生，可查看筛选结果", true);
+    return;
+  }
+  state.studentClassFilter = "all";
+  renderClassroomControls();
+  renderStudentList();
+  const row = $(`[data-student-id="${match.id}"]`, $("#student-list"));
+  row?.scrollIntoView({ behavior: "smooth", block: "center" });
+  row?.classList.add("attention-pulse");
+  setTimeout(() => row?.classList.remove("attention-pulse"), 1200);
+}
+
+$("#student-search-button").addEventListener("click", runStudentSearch);
+$("#student-search").addEventListener("input", renderStudentList);
+$("#student-search").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  runStudentSearch();
+});
+
+$("#roster-import-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const file = $("#roster-file").files?.[0];
+  const classId = $("#roster-class").value;
+  if (!classId) return toast("请先选择导入班级", true);
+  if (!file) return toast("请选择 Excel 或 CSV 名单", true);
+  const data = new FormData();
+  data.set("classId", classId);
+  data.set("file", file);
+  const button = $("button[type=submit]", form);
+  setBusy(button, true);
+  try {
+    renderImportPreview(await api("/api/admin/student-imports/preview", { method: "POST", body: data }));
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+});
+
+$("#commit-import").addEventListener("click", async () => {
+  if (!state.importPreview) return;
+  const button = $("#commit-import");
+  setBusy(button, true);
+  try {
+    const result = await api("/api/admin/student-imports/commit", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: state.importPreview.token }),
+    });
+    closeImportPreview();
+    $("#roster-import-form").reset();
+    state.importPreview = null;
+    await reloadAdminAfterMutation(authGeneration.current());
+    toast(`成功导入 ${result.added} 人，跳过 ${result.skipped} 人`);
+  } catch (error) {
+    toast(error.error?.message || error.message || "导入失败", true);
+  } finally {
+    if (button.isConnected) setBusy(button, false);
+  }
+});
+
+$("#close-import-preview").addEventListener("click", closeImportPreview);
+$("#cancel-import").addEventListener("click", closeImportPreview);
+$("#import-preview-dialog").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) closeImportPreview();
+});
+
+$("#add-question").addEventListener("click", () => addQuestionRow({ required: true, maxChars: 200 }));
+
 $("#clear-students").addEventListener("click", async () => {
   if (!confirm("确定清空全部学生吗？所有提交记录和截图也会永久删除。")) return;
   if (!confirm("请再次确认：真的要清空全部学生？")) return;
@@ -887,8 +1466,21 @@ $("#assignment-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = $("button[type=submit]", event.currentTarget);
   const studentIds = $$("input[name=studentIds]:checked", event.currentTarget).map((input) => Number(input.value));
-  if (studentIds.length === 0) return toast("请至少选择一名学生", true);
+  const classIds = $$("input[name=classIds]:checked", event.currentTarget).map((input) => Number(input.value));
+  if (studentIds.length === 0 && classIds.length === 0) return toast("请至少选择一个班级或一名学生", true);
+  const questions = collectQuestionDrafts();
+  const questionStatus = questionDraftStatus(questions);
+  if (!questionStatus.valid) return toast(questionStatus.message, true);
   const dueAt = $("#assignment-due").value;
+  const selectedClassSet = new Set(classIds);
+  const selectedStudentSet = new Set(studentIds);
+  const excludeStudentIds = state.students
+    .filter((student) => student.classId && selectedClassSet.has(Number(student.classId)) && !selectedStudentSet.has(Number(student.id)))
+    .map((student) => Number(student.id));
+  const includeStudentIds = studentIds.filter((studentId) => {
+    const student = state.students.find((item) => Number(item.id) === Number(studentId));
+    return !student?.classId || !selectedClassSet.has(Number(student.classId));
+  });
   await executeAdminBusinessMutation({
     button,
     mutate: () => api("/api/admin/assignments", {
@@ -897,22 +1489,82 @@ $("#assignment-form").addEventListener("submit", async (event) => {
       body: JSON.stringify({
         content: $("#assignment-content").value,
         dueAt: new Date(dueAt).toISOString(),
-        studentIds,
+        classIds,
+        includeStudentIds,
+        excludeStudentIds,
+        questions,
       }),
     }),
     onMutationSuccess: () => {
       $("#assignment-content").value = "";
       $$("input[name=studentIds]:checked").forEach((input) => { input.checked = false; });
+      $$("input[name=classIds]:checked").forEach((input) => { input.checked = false; });
+      $("#question-builder").replaceChildren();
     },
     successMessage: "作业已发布",
   });
 });
 
 $("#toggle-all-students").addEventListener("click", () => {
-  const boxes = $$("#assignment-targets input[type=checkbox]");
+  const boxes = $$("#assignment-class-targets input[type=checkbox], #assignment-targets input[type=checkbox]");
   const shouldCheck = boxes.some((box) => !box.checked);
-  boxes.forEach((box) => { box.checked = shouldCheck; });
+  boxes.forEach((box) => {
+    box.checked = shouldCheck;
+    if (box.name === "studentIds") box.dataset.touched = "true";
+  });
+  updateAssignmentTargetSummary();
   $("#toggle-all-students").textContent = shouldCheck ? "取消全选" : "全选";
+});
+
+$("#cleanup-preview").addEventListener("click", async () => {
+  const month = $("#cleanup-month").value;
+  if (!month) return toast("请选择要清理的月份", true);
+  const button = $("#cleanup-preview");
+  setBusy(button, true);
+  try {
+    renderCleanupPreview(await api(`/api/admin/cleanup/monthly-preview?month=${encodeURIComponent(month)}`));
+  } catch (error) {
+    state.cleanupPreview = null;
+    $("#cleanup-result").textContent = error.message;
+    toast(error.message, true);
+  } finally {
+    setBusy(button, false);
+  }
+});
+
+$("#cleanup-confirm").addEventListener("input", () => {
+  const confirmation = cleanupConfirmationState(state.cleanupPreview, $("#cleanup-confirm").value);
+  $("#cleanup-delete").disabled = !confirmation.canDelete;
+});
+
+$("#cleanup-delete").addEventListener("click", async () => {
+  const preview = state.cleanupPreview;
+  if (!preview) return;
+  const confirmation = cleanupConfirmationState(preview, $("#cleanup-confirm").value);
+  if (!confirmation.canDelete) return toast(`请输入“${confirmation.requiredText}”`, true);
+  if (!confirm(`将永久删除 ${preview.month} 截止的 ${preview.assignments} 项作业及其图片，确定继续吗？`)) return;
+  const button = $("#cleanup-delete");
+  setBusy(button, true);
+  try {
+    const result = await api("/api/admin/cleanup/monthly", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ month: preview.month, confirm: confirmation.requiredText, expected: preview }),
+    });
+    toast(`已清理 ${result.deleted.assignments} 项作业`);
+    renderCleanupPreview({ ...result.deleted, assignments: 0, targets: 0, submissions: 0, originals: 0, thumbnails: 0, bytes: 0 });
+    await reloadAdminAfterMutation(authGeneration.current());
+  } catch (error) {
+    toast(error.error?.message || error.message || "清理失败", true);
+  } finally {
+    if (button.isConnected) setBusy(button, false);
+  }
+});
+
+$("#reminder-button").addEventListener("click", () => {
+  const panel = $("#reminder-panel");
+  panel.hidden = !panel.hidden;
+  $("#reminder-button").setAttribute("aria-expanded", String(!panel.hidden));
 });
 
 $("#refresh-admin").addEventListener("click", async () => {
@@ -982,9 +1634,27 @@ $("#password-form").addEventListener("submit", async (event) => {
   }
 });
 
+document.addEventListener("click", async (event) => {
+  const link = event.target.closest?.(".lazy-gallery-link");
+  if (!link || link.dataset.originalLoaded === "true") return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (link.dataset.loading === "true") return;
+  link.dataset.loading = "true";
+  try {
+    await loadOriginalGalleryLinks(link);
+    link.click();
+  } catch (error) {
+    toast(`原图加载失败：${error.message}`, true);
+  } finally {
+    link.dataset.loading = "";
+  }
+}, true);
+
 installImagePreview(document);
 
 $("#assignment-due").value = defaultDueTime();
+$("#cleanup-month").value = previousBeijingMonth();
 
 (async function boot() {
   const bootEpoch = authGeneration.current();

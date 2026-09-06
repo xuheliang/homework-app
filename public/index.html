@@ -60,7 +60,8 @@
 
           <nav class="section-tabs" aria-label="管理栏目">
             <button class="tab-button active" type="button" data-tab="assignments">作业管理</button>
-            <button class="tab-button" type="button" data-tab="students">学生名单</button>
+            <button class="tab-button" type="button" data-tab="students">班级与学生</button>
+            <button class="tab-button" type="button" data-tab="cleanup">数据清理</button>
           </nav>
 
           <div id="admin-assignments-panel" class="tab-panel">
@@ -80,12 +81,24 @@
                   </div>
                   <div>
                     <div class="label-row">
-                      <label>指定学生</label>
+                      <label>指定班级</label>
                       <button id="toggle-all-students" class="text-button" type="button">全选</button>
                     </div>
+                    <div id="assignment-class-targets" class="check-list" aria-label="选择班级"></div>
+                    <div class="label-row minor-label"><label>最终学生（可增减）</label><strong id="assignment-target-summary">0 人</strong></div>
                     <div id="assignment-targets" class="check-list" aria-label="选择学生"></div>
                   </div>
                 </div>
+                <section class="question-section" aria-labelledby="question-builder-title">
+                  <div class="label-row">
+                    <div>
+                      <label id="question-builder-title">简答题（可选）</label>
+                      <small class="field-note">最多 20 道，可逐题设置必答和字数上限。</small>
+                    </div>
+                    <button id="add-question" class="button compact-button" type="button">＋ 添加题目</button>
+                  </div>
+                  <div id="question-builder" class="question-builder"></div>
+                </section>
                 <button class="button button-primary" type="submit">发布作业 <span aria-hidden="true">↗</span></button>
               </form>
             </section>
@@ -106,10 +119,48 @@
           </div>
 
           <div id="admin-students-panel" class="tab-panel" hidden>
+            <div class="classroom-toolbar">
+              <section class="paper-card class-card">
+                <div class="section-heading">
+                  <div><span class="step-stamp">01</span><h3>班级管理</h3></div>
+                </div>
+                <form id="class-form" class="inline-form">
+                  <label class="sr-only" for="class-name">班级名称</label>
+                  <input id="class-name" name="name" maxlength="60" required placeholder="例如：三年二班" />
+                  <button class="button button-primary" type="submit">新建班级</button>
+                </form>
+                <div id="class-list" class="class-list"></div>
+              </section>
+              <section class="paper-card import-card">
+                <div class="section-heading">
+                  <div><span class="step-stamp">02</span><h3>Excel 批量导入</h3></div>
+                </div>
+                <form id="roster-import-form">
+                  <label for="roster-class">导入到班级</label>
+                  <select id="roster-class" name="classId" required></select>
+                  <label for="roster-file">学生名单文件</label>
+                  <input id="roster-file" name="file" type="file" accept=".xlsx,.csv" required />
+                  <small class="field-note">支持 .xlsx / .csv，读取第一列姓名；重复账号会跳过。</small>
+                  <button class="button button-primary" type="submit">预览导入</button>
+                </form>
+              </section>
+            </div>
+            <section class="paper-card student-directory-card">
+              <div class="section-heading directory-heading">
+                <div><span class="step-stamp">03</span><h3>学生目录</h3></div>
+                <div class="directory-tools">
+                  <label class="sr-only" for="student-search">搜索学生</label>
+                  <input id="student-search" type="search" placeholder="搜索姓名或账号，回车定位" />
+                  <button id="student-search-button" class="button compact-button" type="button">搜索</button>
+                </div>
+              </div>
+              <div class="class-filter-row" id="student-class-filters" aria-label="按班级筛选"></div>
+              <div id="student-list" class="student-list"></div>
+            </section>
             <div class="student-layout">
               <section class="paper-card roster-form-card">
                 <div class="section-heading">
-                  <div><span class="step-stamp">01</span><h3>添加学生</h3></div>
+                  <div><span class="step-stamp">04</span><h3>手动添加学生</h3></div>
                 </div>
                 <form id="student-form">
                   <label for="student-names">姓名 / 登录账号</label>
@@ -118,14 +169,36 @@
                   <button class="button button-primary" type="submit">加入名单</button>
                 </form>
               </section>
-              <section class="paper-card roster-list-card">
+              <section class="paper-card roster-list-card compact-danger-card">
                 <div class="section-heading">
-                  <div><span class="step-stamp">02</span><h3>当前名单</h3></div>
+                  <div><span class="step-stamp">05</span><h3>名单维护</h3></div>
                   <button id="clear-students" class="text-button danger-text" type="button">清空全部</button>
                 </div>
-                <div id="student-list" class="student-list"></div>
+                <p class="form-hint">移除学生会同时清除其提交记录；重置密码后，学生使用 1234 登录。</p>
               </section>
             </div>
+          </div>
+
+          <div id="admin-cleanup-panel" class="tab-panel" hidden>
+            <section class="paper-card cleanup-card">
+              <div class="section-heading">
+                <div><span class="step-stamp">01</span><h3>按截止月份清理作业</h3></div>
+                <p>北京时间 · 所有状态</p>
+              </div>
+              <div class="cleanup-grid">
+                <div>
+                  <label for="cleanup-month">选择截止月份</label>
+                  <input id="cleanup-month" type="month" />
+                  <button id="cleanup-preview" class="button button-secondary" type="button">预览清理范围</button>
+                </div>
+                <div id="cleanup-result" class="cleanup-result empty-note">先选择月份并预览，不会立即删除。</div>
+              </div>
+              <div class="cleanup-confirm-row">
+                <label for="cleanup-confirm">确认文字</label>
+                <input id="cleanup-confirm" placeholder="预览后按提示输入" disabled />
+                <button id="cleanup-delete" class="button button-danger" type="button" disabled>永久清理</button>
+              </div>
+            </section>
           </div>
         </section>
 
@@ -134,7 +207,13 @@
             <p class="eyebrow">MY HOMEWORK · 我的任务</p>
             <h2><span id="student-greeting"></span>，<br /><em>今天也加油。</em></h2>
             <p>选中作业截图即可提交，提交后还可以重新上传。</p>
-            <button id="change-password-button" class="button button-secondary student-password-action" type="button">修改密码</button>
+            <div class="student-hero-actions">
+              <button id="reminder-button" class="button button-primary reminder-button" type="button" aria-expanded="false">
+                提醒 <span id="reminder-count" class="reminder-count" hidden>0</span>
+              </button>
+              <button id="change-password-button" class="button button-secondary student-password-action" type="button">修改密码</button>
+            </div>
+            <aside id="reminder-panel" class="reminder-panel" hidden aria-label="作业提醒"></aside>
           </div>
           <div id="student-assignment-list" class="assignment-list student-assignments"></div>
         </section>
@@ -150,6 +229,22 @@
         <button id="close-dialog" class="icon-button" type="button" aria-label="关闭">×</button>
       </div>
       <div id="dialog-content"></div>
+    </dialog>
+
+    <dialog id="import-preview-dialog" class="status-dialog import-preview-dialog" aria-labelledby="import-preview-title">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">ROSTER IMPORT</p>
+          <h3 id="import-preview-title">导入预览</h3>
+        </div>
+        <button id="close-import-preview" class="icon-button" type="button" aria-label="关闭导入预览">×</button>
+      </div>
+      <div id="import-preview-content"></div>
+      <div class="dialog-actions">
+        <a id="import-error-download" class="text-button" href="#" hidden>下载错误明细 CSV</a>
+        <button id="cancel-import" class="button" type="button">取消</button>
+        <button id="commit-import" class="button button-primary" type="button" disabled>确认导入</button>
+      </div>
     </dialog>
 
     <dialog id="password-dialog" class="password-dialog" aria-labelledby="password-dialog-title">
