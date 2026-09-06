@@ -43,3 +43,49 @@ describe("multi-image lifecycle migration", () => {
     ).rejects.toThrow();
   });
 });
+
+describe("classroom workflows migration", () => {
+  it("creates every classroom workflow table", async () => {
+    const rows = await env.DB.prepare(
+      `SELECT name FROM sqlite_schema
+        WHERE type = 'table' AND name IN (
+          'classes',
+          'assignment_questions',
+          'submission_answers',
+          'submission_feedback',
+          'submission_answer_feedback',
+          'student_reminder_reads',
+          'student_import_previews'
+        ) ORDER BY name`,
+    ).all<{ name: string }>();
+
+    expect(rows.results.map((row) => row.name)).toEqual([
+      "assignment_questions",
+      "classes",
+      "student_import_previews",
+      "student_reminder_reads",
+      "submission_answer_feedback",
+      "submission_answers",
+      "submission_feedback",
+    ]);
+  });
+
+  it("adds class and thumbnail metadata while accepting a twelfth image", async () => {
+    const studentColumns = await env.DB.prepare("PRAGMA table_info(students)")
+      .all<{ name: string }>();
+    const imageColumns = await env.DB.prepare("PRAGMA table_info(submission_images)")
+      .all<{ name: string }>();
+
+    expect(studentColumns.results.map((column) => column.name)).toContain("class_id");
+    expect(imageColumns.results.map((column) => column.name)).toEqual(expect.arrayContaining([
+      "thumbnail_key",
+      "thumbnail_size",
+    ]));
+
+    await expect(env.DB.prepare(
+      `INSERT INTO submission_images
+        (submission_id, object_key, content_type, file_size, position, created_at)
+       VALUES (9001, 'legacy/twelve.png', 'image/png', 1, 11, ?)`
+    ).bind(1_787_810_000_001).run()).resolves.toBeDefined();
+  });
+});

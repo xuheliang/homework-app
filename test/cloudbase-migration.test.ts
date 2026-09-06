@@ -3,6 +3,7 @@ import sql from "../cloudbase/migrations/20260904000000_homework_schema.sql?raw"
 import securitySql from "../cloudbase/migrations/20260904001000_secure_rpc_gateway.sql?raw";
 import envelopeSql from "../cloudbase/migrations/20260904002000_rpc_result_envelope.sql?raw";
 import passwordSql from "../cloudbase/migrations/20260905000000_student_passwords.sql?raw";
+import classroomSql from "../cloudbase/migrations/20260906000000_classroom_workflows.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -84,5 +85,25 @@ describe("CloudBase student password migration", () => {
     expect(passwordSql).toMatch(/p_operation IN\s*\([\s\S]*'change_student_password'[\s\S]*\)/i);
     expect(passwordSql).toMatch(/'__homework_rpc_result'/i);
     expect(passwordSql).toMatch(/REVOKE ALL ON FUNCTION homework_password_operation\(TEXT, JSONB\)/i);
+  });
+});
+
+describe("CloudBase classroom workflows migration", () => {
+  it("creates the classroom workflow schema and twelve-image metadata", () => {
+    for (const table of [
+      "classes",
+      "assignment_questions",
+      "submission_answers",
+      "submission_feedback",
+      "submission_answer_feedback",
+      "student_reminder_reads",
+      "student_import_previews",
+    ]) {
+      expect(classroomSql).toMatch(new RegExp(`CREATE TABLE ${table}\\b`, "i"));
+    }
+    expect(classroomSql).toMatch(/ADD COLUMN IF NOT EXISTS class_id BIGINT/i);
+    expect(classroomSql).toMatch(/position BETWEEN 0 AND 11/i);
+    expect(classroomSql).toContain("thumbnail_key");
+    expect(classroomSql).toContain("thumbnail_size");
   });
 });
