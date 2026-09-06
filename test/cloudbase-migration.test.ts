@@ -118,6 +118,11 @@ describe("CloudBase classroom workflows migration", () => {
       "search_students",
       "resolve_assignment_targets",
       "create_assignment",
+      "assignment_status",
+      "save_student_import_preview",
+      "student_import_preview",
+      "consume_student_import_preview",
+      "delete_expired_student_import_previews",
     ]) {
       expect(classroomSql).toContain(`'${operation}'`);
     }

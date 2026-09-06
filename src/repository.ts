@@ -1,4 +1,5 @@
 import { isCloudBaseDatabase, type HomeworkDatabase } from "./platform";
+import type { RosterPreview, RosterRow } from "./roster-import";
 
 export interface StudentView {
   id: number;
@@ -310,6 +311,136 @@ export async function resolveAssignmentTargets(
       ORDER BY login_name, id`,
   ).bind(...bindings).all<{ id: number }>();
   return result.results.map((row) => row.id);
+}
+
+export interface StudentImportPreviewRecord {
+  classId: number;
+  fileSha256: string;
+  preview: RosterPreview;
+  createdAt: number;
+  expiresAt: number;
+}
+
+interface StudentImportPreviewRow {
+  class_id: number;
+  file_sha256: string;
+  preview: string;
+  created_at: number;
+  expires_at: number;
+}
+
+export async function saveStudentImportPreview(
+  db: HomeworkDatabase,
+  input: StudentImportPreviewRecord & { tokenHash: string; ownerSessionHash: string },
+): Promise<void> {
+  if (isCloudBaseDatabase(db)) {
+    await db.call("save_student_import_preview", { ...input });
+    return;
+  }
+  await db.prepare(
+    `INSERT INTO student_import_previews
+      (token_hash, owner_session_hash, class_id, file_sha256, preview, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    input.tokenHash,
+    input.ownerSessionHash,
+    input.classId,
+    input.fileSha256,
+    JSON.stringify(input.preview),
+    input.createdAt,
+    input.expiresAt,
+  ).run();
+}
+
+export async function studentImportPreview(
+  db: HomeworkDatabase,
+  tokenHash: string,
+  ownerSessionHash: string,
+  now = Date.now(),
+): Promise<StudentImportPreviewRecord | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<StudentImportPreviewRecord | null>("student_import_preview", {
+      tokenHash,
+      ownerSessionHash,
+      now,
+    });
+  }
+  const row = await db.prepare(
+    `SELECT class_id, file_sha256, preview, created_at, expires_at
+       FROM student_import_previews
+      WHERE token_hash = ? AND owner_session_hash = ? AND expires_at > ?`,
+  ).bind(tokenHash, ownerSessionHash, now).first<StudentImportPreviewRow>();
+  return row ? {
+    classId: row.class_id,
+    fileSha256: row.file_sha256,
+    preview: JSON.parse(row.preview) as RosterPreview,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+  } : null;
+}
+
+export async function consumeStudentImportPreview(
+  db: HomeworkDatabase,
+  tokenHash: string,
+  ownerSessionHash: string,
+  now = Date.now(),
+): Promise<{ added: number; skipped: number } | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<{ added: number; skipped: number } | null>("consume_student_import_preview", {
+      tokenHash,
+      ownerSessionHash,
+      now,
+    });
+  }
+  const stored = await studentImportPreview(db, tokenHash, ownerSessionHash, now);
+  if (!stored) return null;
+  const importable = stored.preview.importable as RosterRow[];
+  const inserts = importable.map((student) => db.prepare(
+    `INSERT OR IGNORE INTO students
+      (login_name, display_name, active, created_at, class_id)
+     SELECT ?, ?, 1, ?, ?
+      WHERE (SELECT COUNT(*) FROM students WHERE active = 1) < 500
+        AND EXISTS (
+          SELECT 1 FROM student_import_previews
+          WHERE token_hash = ? AND owner_session_hash = ? AND expires_at > ?
+        )`,
+  ).bind(
+    student.loginName,
+    student.displayName,
+    now,
+    stored.classId,
+    tokenHash,
+    ownerSessionHash,
+    now,
+  ));
+  const results = await db.batch([
+    ...inserts,
+    db.prepare(
+      `DELETE FROM student_import_previews
+        WHERE token_hash = ? AND owner_session_hash = ? AND expires_at > ?`,
+    ).bind(tokenHash, ownerSessionHash, now),
+  ]);
+  const added = results.slice(0, inserts.length)
+    .reduce((total, result) => total + (result.meta.changes ?? 0), 0);
+  return { added, skipped: importable.length - added };
+}
+
+export async function deleteExpiredStudentImportPreviews(
+  db: HomeworkDatabase,
+  now = Date.now(),
+  limit = 50,
+): Promise<number> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<number>("delete_expired_student_import_previews", { now, limit });
+  }
+  const result = await db.prepare(
+    `DELETE FROM student_import_previews
+      WHERE token_hash IN (
+        SELECT token_hash FROM student_import_previews
+        WHERE expires_at <= ? ORDER BY expires_at LIMIT ?
+      )`,
+  ).bind(now, Math.max(1, Math.min(500, Math.trunc(limit)))).run();
+  return result.meta.changes ?? 0;
 }
 
 export async function createSessionRecord(

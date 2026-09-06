@@ -27,6 +27,13 @@ import {
   putImagesWithRollback,
   runWithImageCleanupOnError,
 } from "./image-store";
+import { MAX_STUDENTS, parseClassName } from "./classroom-domain";
+import {
+  classifyRosterRows,
+  hashImportToken,
+  readRosterRows,
+  rosterErrorsCsv,
+} from "./roster-import";
 import {
   assignmentStatus,
   changeStudentPassword,
@@ -34,12 +41,17 @@ import {
   type AssignmentScope,
   type AssignmentStateAction,
   clearStudents,
+  consumeStudentImportPreview,
   createAssignmentRecord,
+  createClass,
+  deleteClass,
+  deleteExpiredStudentImportPreviews,
   deleteSessionRecord,
   deleteArchivedAssignment,
   deleteStudent,
   discardReferencedQueuedImageKeys,
   listAdminAssignments,
+  listClasses,
   listStudentAssignments,
   listStudents,
   insertStudents,
@@ -49,6 +61,11 @@ import {
   queueImageDeletionKeys,
   saveSubmissionWithImages,
   resetStudentPassword,
+  moveStudentToClass,
+  renameClass,
+  saveStudentImportPreview,
+  searchStudents,
+  studentImportPreview,
   studentCredentialsById,
   studentCredentialsByLogin,
   SubmissionNotEligibleError,
@@ -225,8 +242,8 @@ async function addStudents(request: Request, env: Env): Promise<Response> {
     duplicates.push(displayName);
     return false;
   });
-  if (current.length + additions.length > 100) {
-    throw new ApiError(400, "学生人数不能超过 100 人");
+  if (current.length + additions.length > MAX_STUDENTS) {
+    throw new ApiError(400, `学生人数不能超过 ${MAX_STUDENTS} 人`);
   }
 
   const now = Date.now();
@@ -239,6 +256,200 @@ async function addStudents(request: Request, env: Env): Promise<Response> {
     { added: additions.length, duplicates, students: await listStudents(env.DB) },
     201,
   );
+}
+
+function positiveId(value: unknown, label: string): number {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, `${label}无效`);
+  return id;
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Error && /unique|duplicate/i.test(error.message);
+}
+
+async function classesOverview(request: Request, env: Env): Promise<Response> {
+  await requireAdmin(request, env);
+  const [classes, unassigned] = await Promise.all([
+    listClasses(env.DB),
+    searchStudents(env.DB, { classId: null, limit: MAX_STUDENTS }),
+  ]);
+  return json({ classes, unassignedCount: unassigned.length });
+}
+
+async function addClass(request: Request, env: Env): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const name = parseClassName((await readJsonObject(request)).name);
+  try {
+    return json({ class: await createClass(env.DB, name) }, 201);
+  } catch (error) {
+    if (isUniqueConstraintError(error)) throw new ApiError(409, "班级名称已存在");
+    throw error;
+  }
+}
+
+async function editClass(
+  request: Request,
+  env: Env,
+  classIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const classId = positiveId(classIdText, "班级编号");
+  const name = parseClassName((await readJsonObject(request)).name);
+  try {
+    const classView = await renameClass(env.DB, classId, name);
+    if (!classView) throw new ApiError(404, "班级不存在");
+    return json({ class: classView });
+  } catch (error) {
+    if (isUniqueConstraintError(error)) throw new ApiError(409, "班级名称已存在");
+    throw error;
+  }
+}
+
+async function removeClass(
+  request: Request,
+  env: Env,
+  classIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const classId = positiveId(classIdText, "班级编号");
+  const body = await readJsonObject(request);
+  if (body.confirm !== "DELETE_CLASS") throw new ApiError(400, "需要确认删除班级");
+  if (!(await deleteClass(env.DB, classId))) throw new ApiError(404, "班级不存在");
+  return new Response(null, { status: 204 });
+}
+
+async function moveStudent(
+  request: Request,
+  env: Env,
+  studentIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const studentId = positiveId(studentIdText, "学生编号");
+  const body = await readJsonObject(request);
+  const classId = body.classId === null ? null : positiveId(body.classId, "班级编号");
+  if (!(await moveStudentToClass(env.DB, studentId, classId))) {
+    throw new ApiError(404, "学生或班级不存在");
+  }
+  return new Response(null, { status: 204 });
+}
+
+function parseStudentSearch(url: URL): { classId?: number | null; query?: string; limit: number } {
+  const allowed = new Set(["classId", "query", "limit"]);
+  for (const key of url.searchParams.keys()) {
+    if (!allowed.has(key) || url.searchParams.getAll(key).length > 1) {
+      throw new ApiError(400, "学生搜索条件无效");
+    }
+  }
+  const hasFilters = url.searchParams.has("classId") || url.searchParams.has("query");
+  const rawLimit = url.searchParams.get("limit");
+  const limit = rawLimit === null ? (hasFilters ? 20 : MAX_STUDENTS) : Number(rawLimit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_STUDENTS) {
+    throw new ApiError(400, `查询数量应为 1 至 ${MAX_STUDENTS}`);
+  }
+  const options: { classId?: number | null; query?: string; limit: number } = { limit };
+  if (url.searchParams.has("classId")) {
+    const value = url.searchParams.get("classId")!;
+    options.classId = value === "" ? null : positiveId(value, "班级编号");
+  }
+  if (url.searchParams.has("query")) {
+    const query = url.searchParams.get("query")!.trim();
+    if (Array.from(query).length > 50) throw new ApiError(400, "搜索内容过长");
+    options.query = query;
+  }
+  return options;
+}
+
+function randomImportToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+async function fileSha256(file: File): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function previewStudentImport(request: Request, env: Env): Promise<Response> {
+  requireSameOrigin(request);
+  const session = await requireAdmin(request, env);
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new ApiError(400, "名单上传内容无效");
+  }
+  const file = form.get("file");
+  if (!(file instanceof File)) throw new ApiError(400, "请选择名单文件");
+  const classId = positiveId(form.get("classId"), "班级编号");
+  if (!(await listClasses(env.DB)).some((item) => item.id === classId)) {
+    throw new ApiError(404, "班级不存在");
+  }
+  const existing = new Set((await listStudents(env.DB)).map((student) => student.loginName));
+  const preview = classifyRosterRows(await readRosterRows(file), existing);
+  const token = randomImportToken();
+  const now = Date.now();
+  await deleteExpiredStudentImportPreviews(env.DB, now);
+  await saveStudentImportPreview(env.DB, {
+    tokenHash: await hashImportToken(token),
+    ownerSessionHash: session.tokenHash,
+    classId,
+    fileSha256: await fileSha256(file),
+    preview,
+    createdAt: now,
+    expiresAt: now + 15 * 60_000,
+  });
+  return json({ token, expiresAt: now + 15 * 60_000, preview });
+}
+
+function importToken(value: unknown): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{40,60}$/.test(value)) {
+    throw new ApiError(400, "导入预览令牌无效");
+  }
+  return value;
+}
+
+async function commitStudentImport(request: Request, env: Env): Promise<Response> {
+  requireSameOrigin(request);
+  const session = await requireAdmin(request, env);
+  const token = importToken((await readJsonObject(request)).token);
+  const result = await consumeStudentImportPreview(
+    env.DB,
+    await hashImportToken(token),
+    session.tokenHash,
+  );
+  if (!result) throw new ApiError(404, "导入预览不存在或已过期");
+  return json(result);
+}
+
+async function downloadStudentImportErrors(
+  request: Request,
+  env: Env,
+  tokenText: string,
+): Promise<Response> {
+  const session = await requireAdmin(request, env);
+  const token = importToken(tokenText);
+  const stored = await studentImportPreview(
+    env.DB,
+    await hashImportToken(token),
+    session.tokenHash,
+  );
+  if (!stored) throw new ApiError(404, "导入预览不存在或已过期");
+  return new Response(`\uFEFF${rosterErrorsCsv(stored.preview)}`, {
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": 'attachment; filename="roster-errors.csv"',
+      "cache-control": "no-store",
+    },
+  });
 }
 
 async function removeStudent(
@@ -580,10 +791,21 @@ export async function handleRequest(
       if (request.method === "PATCH" && url.pathname === "/api/me/password") {
         return await updateMyPassword(request, env);
       }
+      if (url.pathname === "/api/admin/classes") {
+        if (request.method === "GET") return await classesOverview(request, env);
+        if (request.method === "POST") return await addClass(request, env);
+      }
+      const classMatch = url.pathname.match(/^\/api\/admin\/classes\/(\d+)$/);
+      if (request.method === "PATCH" && classMatch) {
+        return await editClass(request, env, classMatch[1]);
+      }
+      if (request.method === "DELETE" && classMatch) {
+        return await removeClass(request, env, classMatch[1]);
+      }
       if (url.pathname === "/api/admin/students") {
         if (request.method === "GET") {
           await requireAdmin(request, env);
-          return json({ students: await listStudents(env.DB) });
+          return json({ students: await searchStudents(env.DB, parseStudentSearch(url)) });
         }
         if (request.method === "POST") return await addStudents(request, env);
         if (request.method === "DELETE") return await removeAllStudents(request, env);
@@ -597,6 +819,22 @@ export async function handleRequest(
       );
       if (request.method === "POST" && studentPasswordResetMatch) {
         return await resetPassword(request, env, studentPasswordResetMatch[1]);
+      }
+      const studentClassMatch = url.pathname.match(/^\/api\/admin\/students\/(\d+)\/class$/);
+      if (request.method === "PATCH" && studentClassMatch) {
+        return await moveStudent(request, env, studentClassMatch[1]);
+      }
+      if (request.method === "POST" && url.pathname === "/api/admin/student-imports/preview") {
+        return await previewStudentImport(request, env);
+      }
+      if (request.method === "POST" && url.pathname === "/api/admin/student-imports/commit") {
+        return await commitStudentImport(request, env);
+      }
+      const importErrorsMatch = url.pathname.match(
+        /^\/api\/admin\/student-imports\/([A-Za-z0-9_-]+)\/errors\.csv$/,
+      );
+      if (request.method === "GET" && importErrorsMatch) {
+        return await downloadStudentImportErrors(request, env, importErrorsMatch[1]);
       }
       if (request.method === "GET" && url.pathname === "/api/assignments") {
         const session = requireSession(await getSession(request, env));

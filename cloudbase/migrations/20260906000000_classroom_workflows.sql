@@ -127,8 +127,11 @@ DECLARE
   v_id BIGINT;
   v_count INTEGER;
   v_submitted INTEGER;
+  v_added INTEGER;
   v_assignment_id BIGINT;
   v_class_id BIGINT;
+  v_preview JSONB;
+  v_item JSONB;
 BEGIN
   CASE p_operation
     WHEN 'list_classes' THEN
@@ -290,6 +293,80 @@ BEGIN
         ), '[]'::jsonb)
       );
 
+    WHEN 'save_student_import_preview' THEN
+      INSERT INTO student_import_previews (
+        token_hash, owner_session_hash, class_id, file_sha256,
+        preview, created_at, expires_at
+      ) VALUES (
+        p_payload->>'tokenHash',
+        p_payload->>'ownerSessionHash',
+        (p_payload->>'classId')::BIGINT,
+        p_payload->>'fileSha256',
+        p_payload->'preview',
+        (p_payload->>'createdAt')::BIGINT,
+        (p_payload->>'expiresAt')::BIGINT
+      );
+      RETURN 'true'::jsonb;
+
+    WHEN 'student_import_preview' THEN
+      SELECT jsonb_build_object(
+        'classId', p.class_id,
+        'fileSha256', p.file_sha256,
+        'preview', p.preview,
+        'createdAt', p.created_at,
+        'expiresAt', p.expires_at
+      ) INTO v_preview
+      FROM student_import_previews p
+      WHERE p.token_hash = p_payload->>'tokenHash'
+        AND p.owner_session_hash = p_payload->>'ownerSessionHash'
+        AND p.expires_at > (p_payload->>'now')::BIGINT;
+      RETURN v_preview;
+
+    WHEN 'consume_student_import_preview' THEN
+      SELECT p.class_id, p.preview INTO v_class_id, v_preview
+      FROM student_import_previews p
+      WHERE p.token_hash = p_payload->>'tokenHash'
+        AND p.owner_session_hash = p_payload->>'ownerSessionHash'
+        AND p.expires_at > (p_payload->>'now')::BIGINT
+      FOR UPDATE;
+      IF NOT FOUND THEN RETURN NULL; END IF;
+      v_added := 0;
+      FOR v_item IN SELECT value FROM jsonb_array_elements(v_preview->'importable')
+      LOOP
+        IF (SELECT count(*) FROM students WHERE active) < 500 THEN
+          INSERT INTO students (login_name, display_name, active, created_at, class_id)
+          VALUES (
+            v_item->>'loginName',
+            v_item->>'displayName',
+            true,
+            (p_payload->>'now')::BIGINT,
+            v_class_id
+          )
+          ON CONFLICT (login_name) DO NOTHING;
+          GET DIAGNOSTICS v_count = ROW_COUNT;
+          v_added := v_added + v_count;
+        END IF;
+      END LOOP;
+      DELETE FROM student_import_previews
+      WHERE token_hash = p_payload->>'tokenHash';
+      RETURN jsonb_build_object(
+        'added', v_added,
+        'skipped', jsonb_array_length(v_preview->'importable') - v_added
+      );
+
+    WHEN 'delete_expired_student_import_previews' THEN
+      WITH expired AS (
+        SELECT token_hash FROM student_import_previews
+        WHERE expires_at <= (p_payload->>'now')::BIGINT
+        ORDER BY expires_at
+        LIMIT LEAST(GREATEST(COALESCE((p_payload->>'limit')::INTEGER, 50), 1), 500)
+      )
+      DELETE FROM student_import_previews p
+      USING expired e
+      WHERE p.token_hash = e.token_hash;
+      GET DIAGNOSTICS v_count = ROW_COUNT;
+      RETURN to_jsonb(v_count);
+
     ELSE RAISE EXCEPTION 'Unsupported homework classroom operation: %', p_operation;
   END CASE;
 END;
@@ -338,7 +415,11 @@ BEGIN
     'search_students',
     'resolve_assignment_targets',
     'create_assignment',
-    'assignment_status'
+    'assignment_status',
+    'save_student_import_preview',
+    'student_import_preview',
+    'consume_student_import_preview',
+    'delete_expired_student_import_previews'
   ) THEN
     v_result := public.homework_classroom_operation(p_operation, p_payload);
   ELSE
