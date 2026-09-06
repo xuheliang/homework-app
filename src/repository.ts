@@ -5,6 +5,8 @@ export interface StudentView {
   loginName: string;
   displayName: string;
   createdAt: number;
+  classId: number | null;
+  className: string | null;
 }
 
 interface StudentRow {
@@ -12,6 +14,24 @@ interface StudentRow {
   login_name: string;
   display_name: string;
   created_at: number;
+  class_id: number | null;
+  class_name: string | null;
+}
+
+export interface ClassView {
+  id: number;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  studentCount: number;
+}
+
+interface ClassRow {
+  id: number;
+  name: string;
+  created_at: number;
+  updated_at: number;
+  student_count: number;
 }
 
 export interface ActiveStudent {
@@ -139,6 +159,159 @@ export async function insertStudents(
   ).bind(loginName, displayName, createdAt)));
 }
 
+function classView(row: ClassRow): ClassView {
+  return {
+    id: row.id,
+    name: row.name,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    studentCount: row.student_count,
+  };
+}
+
+function studentView(row: StudentRow): StudentView {
+  return {
+    id: row.id,
+    loginName: row.login_name,
+    displayName: row.display_name,
+    createdAt: row.created_at,
+    classId: row.class_id,
+    className: row.class_name,
+  };
+}
+
+export async function listClasses(db: HomeworkDatabase): Promise<ClassView[]> {
+  if (isCloudBaseDatabase(db)) return db.call<ClassView[]>("list_classes");
+  const result = await db.prepare(
+    `SELECT c.id, c.name, c.created_at, c.updated_at,
+            COUNT(CASE WHEN s.active = 1 THEN 1 END) AS student_count
+       FROM classes c
+       LEFT JOIN students s ON s.class_id = c.id
+      GROUP BY c.id
+      ORDER BY c.created_at, c.id`,
+  ).all<ClassRow>();
+  return result.results.map(classView);
+}
+
+export async function createClass(
+  db: HomeworkDatabase,
+  name: string,
+  now = Date.now(),
+): Promise<ClassView> {
+  if (isCloudBaseDatabase(db)) return db.call<ClassView>("create_class", { name, now });
+  const row = await db.prepare(
+    `INSERT INTO classes (name, created_at, updated_at)
+     VALUES (?, ?, ?)
+     RETURNING id, name, created_at, updated_at, 0 AS student_count`,
+  ).bind(name, now, now).first<ClassRow>();
+  if (!row) throw new Error("CLASS_INSERT_FAILED");
+  return classView(row);
+}
+
+export async function renameClass(
+  db: HomeworkDatabase,
+  classId: number,
+  name: string,
+  now = Date.now(),
+): Promise<ClassView | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<ClassView | null>("rename_class", { classId, name, now });
+  }
+  const row = await db.prepare(
+    `UPDATE classes SET name = ?, updated_at = ? WHERE id = ?
+     RETURNING id, name, created_at, updated_at,
+       (SELECT COUNT(*) FROM students s WHERE s.class_id = classes.id AND s.active = 1)
+       AS student_count`,
+  ).bind(name, now, classId).first<ClassRow>();
+  return row ? classView(row) : null;
+}
+
+export async function deleteClass(db: HomeworkDatabase, classId: number): Promise<boolean> {
+  if (isCloudBaseDatabase(db)) return db.call<boolean>("delete_class", { classId });
+  const result = await db.prepare("DELETE FROM classes WHERE id = ?").bind(classId).run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+export async function moveStudentToClass(
+  db: HomeworkDatabase,
+  studentId: number,
+  classId: number | null,
+): Promise<boolean> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<boolean>("move_student_to_class", { studentId, classId });
+  }
+  const result = await db.prepare(
+    `UPDATE students SET class_id = ?
+      WHERE id = ? AND active = 1
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM classes WHERE id = ?))`,
+  ).bind(classId, studentId, classId, classId).run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+export async function searchStudents(
+  db: HomeworkDatabase,
+  options: { classId?: number | null; query?: string; limit: number },
+): Promise<StudentView[]> {
+  if (isCloudBaseDatabase(db)) return db.call<StudentView[]>("search_students", options);
+  const clauses = ["s.active = 1"];
+  const bindings: Array<string | number> = [];
+  if (Object.prototype.hasOwnProperty.call(options, "classId")) {
+    if (options.classId === null) clauses.push("s.class_id IS NULL");
+    else {
+      clauses.push("s.class_id = ?");
+      bindings.push(options.classId!);
+    }
+  }
+  const query = options.query?.trim();
+  if (query) {
+    clauses.push("(s.login_name LIKE ? OR s.display_name LIKE ?)");
+    bindings.push(`%${query}%`, `%${query}%`);
+  }
+  const limit = Math.max(1, Math.min(500, Math.trunc(options.limit)));
+  bindings.push(limit);
+  const result = await db.prepare(
+    `SELECT s.id, s.login_name, s.display_name, s.created_at,
+            s.class_id, c.name AS class_name
+       FROM students s
+       LEFT JOIN classes c ON c.id = s.class_id
+      WHERE ${clauses.join(" AND ")}
+      ORDER BY s.login_name, s.id
+      LIMIT ?`,
+  ).bind(...bindings).all<StudentRow>();
+  return result.results.map(studentView);
+}
+
+export async function resolveAssignmentTargets(
+  db: HomeworkDatabase,
+  input: { classIds: number[]; includeStudentIds: number[]; excludeStudentIds: number[] },
+): Promise<number[]> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<number[]>("resolve_assignment_targets", input);
+  }
+  if (input.classIds.length === 0 && input.includeStudentIds.length === 0) return [];
+  const sources: string[] = [];
+  const bindings: number[] = [];
+  if (input.classIds.length > 0) {
+    sources.push(`class_id IN (${input.classIds.map(() => "?").join(",")})`);
+    bindings.push(...input.classIds);
+  }
+  if (input.includeStudentIds.length > 0) {
+    sources.push(`id IN (${input.includeStudentIds.map(() => "?").join(",")})`);
+    bindings.push(...input.includeStudentIds);
+  }
+  let exclusion = "";
+  if (input.excludeStudentIds.length > 0) {
+    exclusion = ` AND id NOT IN (${input.excludeStudentIds.map(() => "?").join(",")})`;
+    bindings.push(...input.excludeStudentIds);
+  }
+  const result = await db.prepare(
+    `SELECT id FROM students
+      WHERE active = 1 AND (${sources.join(" OR ")})${exclusion}
+      ORDER BY login_name, id`,
+  ).bind(...bindings).all<{ id: number }>();
+  return result.results.map((row) => row.id);
+}
+
 export async function createSessionRecord(
   db: HomeworkDatabase,
   session: SessionRecord,
@@ -200,17 +373,7 @@ export async function deleteSessionRecord(
 }
 
 export async function listStudents(db: HomeworkDatabase): Promise<StudentView[]> {
-  if (isCloudBaseDatabase(db)) return db.call<StudentView[]>("list_students");
-  const result = await db.prepare(
-    `SELECT id, login_name, display_name, created_at
-       FROM students WHERE active = 1 ORDER BY login_name`,
-  ).all<StudentRow>();
-  return result.results.map((row) => ({
-    id: row.id,
-    loginName: row.login_name,
-    displayName: row.display_name,
-    createdAt: row.created_at,
-  }));
+  return searchStudents(db, { limit: 500 });
 }
 
 async function queueImagesAndDeleteStudents(
@@ -419,13 +582,14 @@ export async function createAssignmentRecord(
   }
   const placeholders = studentIds.map(() => "?").join(",");
   const active = await db.prepare(
-    `SELECT id FROM students WHERE active = 1 AND id IN (${placeholders})`,
+    `SELECT id, class_id FROM students WHERE active = 1 AND id IN (${placeholders})`,
   )
     .bind(...studentIds)
-    .all<{ id: number }>();
+    .all<{ id: number; class_id: number | null }>();
   if (active.results.length !== studentIds.length) {
     throw new Error("INVALID_TARGETS");
   }
+  const classByStudent = new Map(active.results.map((row) => [row.id, row.class_id]));
   const now = Date.now();
   const inserted = await db.prepare(
     `INSERT INTO assignments (content, due_at, created_at, updated_at, status_changed_at)
@@ -439,8 +603,10 @@ export async function createAssignmentRecord(
     await db.batch(
       studentIds.map((studentId) =>
         db.prepare(
-          "INSERT INTO assignment_targets (assignment_id, student_id, created_at) VALUES (?, ?, ?)",
-        ).bind(inserted.id, studentId, now),
+          `INSERT INTO assignment_targets
+            (assignment_id, student_id, created_at, class_id_at_publish)
+           VALUES (?, ?, ?, ?)`,
+        ).bind(inserted.id, studentId, now, classByStudent.get(studentId) ?? null),
       ),
     );
   } catch (error) {
@@ -505,6 +671,8 @@ export async function listStudentAssignments(
 interface StatusRow {
   id: number;
   display_name: string;
+  class_id_at_publish: number | null;
+  class_name_at_publish: string | null;
   submission_id: number | null;
   submitted_at: number | null;
   is_late: number | null;
@@ -533,10 +701,12 @@ export async function assignmentStatus(db: HomeworkDatabase, assignmentId: numbe
     .first<AssignmentRow>();
   if (!assignment) return null;
   const rows = await db.prepare(
-    `SELECT st.id, st.display_name, s.id AS submission_id,
+    `SELECT st.id, st.display_name, t.class_id_at_publish,
+            c.name AS class_name_at_publish, s.id AS submission_id,
             s.submitted_at, s.is_late, s.version
        FROM assignment_targets t
        JOIN students st ON st.id = t.student_id
+       LEFT JOIN classes c ON c.id = t.class_id_at_publish
        LEFT JOIN submissions s
          ON s.assignment_id = t.assignment_id AND s.student_id = t.student_id
       WHERE t.assignment_id = ?
@@ -551,6 +721,8 @@ export async function assignmentStatus(db: HomeworkDatabase, assignmentId: numbe
   const students = rows.results.map((row) => ({
     id: row.id,
     name: row.display_name,
+    classId: row.class_id_at_publish,
+    className: row.class_name_at_publish,
     status: row.submission_id === null ? "missing" : "submitted",
     ...(row.submission_id === null
       ? {}

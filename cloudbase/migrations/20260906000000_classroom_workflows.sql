@@ -92,3 +92,262 @@ ALTER TABLE submission_images
 
 CREATE INDEX idx_submission_images_submission
   ON submission_images(submission_id, position);
+
+CREATE OR REPLACE FUNCTION homework_class_json(p_class_id BIGINT)
+RETURNS JSONB
+LANGUAGE SQL
+STABLE
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+  SELECT jsonb_build_object(
+    'id', c.id,
+    'name', c.name,
+    'createdAt', c.created_at,
+    'updatedAt', c.updated_at,
+    'studentCount', (
+      SELECT count(*) FROM students s WHERE s.class_id = c.id AND s.active
+    )
+  )
+  FROM classes c
+  WHERE c.id = p_class_id;
+$$;
+
+CREATE OR REPLACE FUNCTION homework_classroom_operation(
+  p_operation TEXT,
+  p_payload JSONB DEFAULT '{}'::jsonb
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_now BIGINT;
+  v_id BIGINT;
+  v_count INTEGER;
+  v_submitted INTEGER;
+  v_assignment_id BIGINT;
+  v_class_id BIGINT;
+BEGIN
+  CASE p_operation
+    WHEN 'list_classes' THEN
+      RETURN COALESCE((
+        SELECT jsonb_agg(homework_class_json(c.id) ORDER BY c.created_at, c.id)
+        FROM classes c
+      ), '[]'::jsonb);
+
+    WHEN 'create_class' THEN
+      v_now := (p_payload->>'now')::BIGINT;
+      INSERT INTO classes (name, created_at, updated_at)
+      VALUES (p_payload->>'name', v_now, v_now)
+      RETURNING id INTO v_id;
+      RETURN homework_class_json(v_id);
+
+    WHEN 'rename_class' THEN
+      v_id := (p_payload->>'classId')::BIGINT;
+      PERFORM id FROM classes WHERE id = v_id FOR UPDATE;
+      IF NOT FOUND THEN RETURN NULL; END IF;
+      UPDATE classes
+      SET name = p_payload->>'name', updated_at = (p_payload->>'now')::BIGINT
+      WHERE id = v_id;
+      RETURN homework_class_json(v_id);
+
+    WHEN 'delete_class' THEN
+      v_id := (p_payload->>'classId')::BIGINT;
+      PERFORM id FROM classes WHERE id = v_id FOR UPDATE;
+      IF NOT FOUND THEN RETURN 'false'::jsonb; END IF;
+      DELETE FROM classes WHERE id = v_id;
+      RETURN 'true'::jsonb;
+
+    WHEN 'move_student_to_class' THEN
+      v_id := (p_payload->>'studentId')::BIGINT;
+      v_class_id := NULLIF(p_payload->>'classId', '')::BIGINT;
+      IF v_class_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM classes WHERE id = v_class_id
+      ) THEN
+        RETURN 'false'::jsonb;
+      END IF;
+      UPDATE students SET class_id = v_class_id WHERE id = v_id AND active;
+      GET DIAGNOSTICS v_count = ROW_COUNT;
+      RETURN to_jsonb(v_count > 0);
+
+    WHEN 'search_students' THEN
+      RETURN COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'id', rows.id,
+          'loginName', rows.login_name,
+          'displayName', rows.display_name,
+          'createdAt', rows.created_at,
+          'classId', rows.class_id,
+          'className', rows.class_name
+        ) ORDER BY rows.login_name, rows.id)
+        FROM (
+          SELECT s.id, s.login_name, s.display_name, s.created_at,
+                 s.class_id, c.name AS class_name
+          FROM students s
+          LEFT JOIN classes c ON c.id = s.class_id
+          WHERE s.active
+            AND (
+              NOT (p_payload ? 'classId')
+              OR (p_payload->'classId' = 'null'::jsonb AND s.class_id IS NULL)
+              OR (p_payload->'classId' <> 'null'::jsonb
+                  AND s.class_id = (p_payload->>'classId')::BIGINT)
+            )
+            AND (
+              COALESCE(btrim(p_payload->>'query'), '') = ''
+              OR s.login_name ILIKE '%' || btrim(p_payload->>'query') || '%'
+              OR s.display_name ILIKE '%' || btrim(p_payload->>'query') || '%'
+            )
+          ORDER BY s.login_name, s.id
+          LIMIT LEAST(GREATEST(COALESCE((p_payload->>'limit')::INTEGER, 20), 1), 500)
+        ) rows
+      ), '[]'::jsonb);
+
+    WHEN 'resolve_assignment_targets' THEN
+      RETURN COALESCE((
+        SELECT jsonb_agg(s.id ORDER BY s.login_name, s.id)
+        FROM students s
+        WHERE s.active
+          AND (
+            s.class_id IN (
+              SELECT value::BIGINT
+              FROM jsonb_array_elements_text(COALESCE(p_payload->'classIds', '[]'::jsonb))
+            )
+            OR s.id IN (
+              SELECT value::BIGINT
+              FROM jsonb_array_elements_text(COALESCE(p_payload->'includeStudentIds', '[]'::jsonb))
+            )
+          )
+          AND s.id NOT IN (
+            SELECT value::BIGINT
+            FROM jsonb_array_elements_text(COALESCE(p_payload->'excludeStudentIds', '[]'::jsonb))
+          )
+      ), '[]'::jsonb);
+
+    WHEN 'create_assignment' THEN
+      SELECT count(DISTINCT s.id)::INTEGER INTO v_count
+      FROM students s
+      WHERE s.active
+        AND s.id IN (
+          SELECT value::BIGINT FROM jsonb_array_elements_text(p_payload->'studentIds')
+        );
+      IF v_count <> jsonb_array_length(p_payload->'studentIds') THEN
+        RAISE EXCEPTION 'INVALID_TARGETS';
+      END IF;
+      v_now := (p_payload->>'now')::BIGINT;
+      INSERT INTO assignments (
+        content, due_at, created_at, updated_at, status_changed_at
+      ) VALUES (
+        p_payload->>'content', (p_payload->>'dueAt')::BIGINT, v_now, v_now, v_now
+      ) RETURNING id INTO v_assignment_id;
+      INSERT INTO assignment_targets (
+        assignment_id, student_id, created_at, class_id_at_publish
+      )
+      SELECT v_assignment_id, s.id, v_now, s.class_id
+      FROM students s
+      WHERE s.id IN (
+        SELECT value::BIGINT FROM jsonb_array_elements_text(p_payload->'studentIds')
+      );
+      RETURN homework_assignment_json(v_assignment_id);
+
+    WHEN 'assignment_status' THEN
+      v_assignment_id := (p_payload->>'assignmentId')::BIGINT;
+      IF NOT EXISTS (SELECT 1 FROM assignments WHERE id = v_assignment_id) THEN
+        RETURN NULL;
+      END IF;
+      SELECT count(*)::INTEGER, count(s.id)::INTEGER
+      INTO v_count, v_submitted
+      FROM assignment_targets t
+      LEFT JOIN submissions s
+        ON s.assignment_id = t.assignment_id AND s.student_id = t.student_id
+      WHERE t.assignment_id = v_assignment_id;
+      RETURN jsonb_build_object(
+        'assignment', homework_assignment_json(v_assignment_id),
+        'summary', jsonb_build_object(
+          'total', v_count,
+          'submitted', v_submitted,
+          'missing', v_count - v_submitted
+        ),
+        'students', COALESCE((
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'id', st.id,
+              'name', st.display_name,
+              'classId', t.class_id_at_publish,
+              'className', c.name,
+              'status', CASE WHEN s.id IS NULL THEN 'missing' ELSE 'submitted' END
+            ) || CASE WHEN s.id IS NULL THEN '{}'::jsonb ELSE
+              jsonb_build_object('submission', homework_submission_json(s.id)) END
+            ORDER BY st.login_name
+          )
+          FROM assignment_targets t
+          JOIN students st ON st.id = t.student_id
+          LEFT JOIN classes c ON c.id = t.class_id_at_publish
+          LEFT JOIN submissions s
+            ON s.assignment_id = t.assignment_id AND s.student_id = t.student_id
+          WHERE t.assignment_id = v_assignment_id
+        ), '[]'::jsonb)
+      );
+
+    ELSE RAISE EXCEPTION 'Unsupported homework classroom operation: %', p_operation;
+  END CASE;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION homework_classroom_operation(TEXT, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION homework_classroom_operation(TEXT, JSONB) TO service_role;
+
+CREATE OR REPLACE FUNCTION homework_operation(
+  p_operation TEXT,
+  p_payload JSONB,
+  p_secret TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_expected_secret TEXT;
+  v_result JSONB;
+BEGIN
+  SELECT rpc_secret INTO v_expected_secret
+  FROM homework_runtime_config
+  WHERE id = 1;
+
+  IF v_expected_secret IS NULL
+     OR char_length(v_expected_secret) < 32
+     OR p_secret IS DISTINCT FROM v_expected_secret THEN
+    RAISE EXCEPTION 'INVALID_RPC_SECRET' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_operation IN (
+    'student_credentials_by_login',
+    'student_credentials_by_id',
+    'change_student_password',
+    'reset_student_password'
+  ) THEN
+    v_result := public.homework_password_operation(p_operation, p_payload);
+  ELSIF p_operation IN (
+    'list_classes',
+    'create_class',
+    'rename_class',
+    'delete_class',
+    'move_student_to_class',
+    'search_students',
+    'resolve_assignment_targets',
+    'create_assignment',
+    'assignment_status'
+  ) THEN
+    v_result := public.homework_classroom_operation(p_operation, p_payload);
+  ELSE
+    v_result := public.homework_operation(p_operation, p_payload);
+  END IF;
+
+  RETURN jsonb_build_object('__homework_rpc_result', v_result);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION homework_operation(TEXT, JSONB, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION homework_operation(TEXT, JSONB, TEXT) TO PUBLIC;

@@ -106,4 +106,23 @@ describe("CloudBase classroom workflows migration", () => {
     expect(classroomSql).toContain("thumbnail_key");
     expect(classroomSql).toContain("thumbnail_size");
   });
+
+  it("routes class persistence and snapshot publishing through the secured RPC", () => {
+    expect(classroomSql).toMatch(/CREATE OR REPLACE FUNCTION homework_classroom_operation/i);
+    for (const operation of [
+      "list_classes",
+      "create_class",
+      "rename_class",
+      "delete_class",
+      "move_student_to_class",
+      "search_students",
+      "resolve_assignment_targets",
+      "create_assignment",
+    ]) {
+      expect(classroomSql).toContain(`'${operation}'`);
+    }
+    expect(classroomSql).toMatch(/class_id_at_publish[\s\S]*s\.class_id/i);
+    expect(classroomSql).toContain("homework_classroom_operation(p_operation, p_payload)");
+    expect(classroomSql).toContain("'__homework_rpc_result'");
+  });
 });
