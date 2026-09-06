@@ -26,6 +26,7 @@
     "wrangler": "4.125.0"
   },
   "dependencies": {
-    "@cloudbase/js-sdk": "3.9.2"
+    "@cloudbase/js-sdk": "3.9.2",
+    "read-excel-file": "^9.2.0"
   }
 }
