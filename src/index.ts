@@ -91,7 +91,7 @@ import {
   transitionAssignment,
   updateAssignmentRecord,
 } from "./repository";
-import type { HomeworkEnvironment } from "./platform";
+import type { HomeworkEnvironment, HomeworkImageStore } from "./platform";
 
 export async function flushImageDeletionQueue(env: Env): Promise<void> {
   const queued = await queuedImageKeys(env.DB, 50);
@@ -124,13 +124,20 @@ async function queueFailedFreshImageCleanup(env: Env, error: unknown): Promise<v
   }
 }
 
-function publicImages(images: Array<{ id: number; position: number }>) {
+function publicImages(images: Array<{
+  id: number;
+  position: number;
+  thumbnailObjectKey?: string | null;
+}>) {
   return images.map((image) => ({
     id: image.id,
     position: image.position,
-    url: `/api/submission-images/${image.id}`,
-    thumbnailUrl: `/api/submission-images/${image.id}/thumbnail`,
+    thumbnailAvailable: Boolean(image.thumbnailObjectKey),
   }));
+}
+
+function publicSubmission(submission: NonNullable<AssignmentView["submission"]>) {
+  return { ...submission, images: publicImages(submission.images) };
 }
 
 function publicAssignment(assignment: AssignmentView) {
@@ -141,7 +148,7 @@ function publicAssignment(assignment: AssignmentView) {
       : {
           submission: assignment.submission === null
             ? null
-            : { ...assignment.submission, images: publicImages(assignment.submission.images) },
+            : publicSubmission(assignment.submission),
         }),
   };
 }
@@ -898,7 +905,6 @@ async function submitImage(
         isLate: submission.isLate,
         answers: submission.answers,
         feedback: submission.feedback,
-        imageUrl: `/api/submissions/${submission.id}/image`,
         images: publicImages(submission.images),
       },
     },
@@ -980,6 +986,46 @@ async function readSubmissionThumbnailByMetadataId(
       "content-disposition": "inline",
       "x-content-type-options": "nosniff",
     },
+  });
+}
+
+async function readSubmissionImageLinks(
+  request: Request,
+  env: Env,
+  submissionIdText: string,
+): Promise<Response> {
+  const session = requireSession(await getSession(request, env));
+  const submissionId = Number(submissionIdText);
+  if (!Number.isSafeInteger(submissionId) || submissionId <= 0) {
+    throw new ApiError(400, "作业提交编号无效");
+  }
+  const submission = await submissionById(env.DB, submissionId);
+  if (!submission) throw new ApiError(404, "作业提交不存在");
+  if (session.role !== "admin" && session.studentId !== submission.studentId) {
+    throw new ApiError(403, "没有访问权限");
+  }
+  const kind = new URL(request.url).searchParams.get("kind");
+  if (kind !== "thumbnail" && kind !== "original") {
+    throw new ApiError(400, "图片链接类型无效");
+  }
+  const images = [...submission.images].sort((first, second) => first.position - second.position);
+  const keys = images.map((image) => kind === "thumbnail"
+    ? image.thumbnailObjectKey ?? image.objectKey
+    : image.objectKey);
+  const imageStore: HomeworkImageStore = env.SUBMISSIONS;
+  const signed = imageStore.signedUrls
+    ? await imageStore.signedUrls(keys, 600)
+    : null;
+  return json({
+    images: images.map((image, index) => ({
+      imageId: image.id,
+      position: image.position,
+      url: signed?.get(keys[index]) ?? (
+        kind === "thumbnail" && image.thumbnailObjectKey
+          ? `/api/submission-images/${image.id}/thumbnail`
+          : `/api/submission-images/${image.id}`
+      ),
+    })),
   });
 }
 
@@ -1089,7 +1135,7 @@ export async function handleRequest(
             ...student,
             ...(student.submission === undefined
               ? {}
-              : { submission: { ...student.submission, images: publicImages(student.submission.images) } }),
+              : { submission: publicSubmission(student.submission) }),
           })),
         });
       }
@@ -1115,6 +1161,12 @@ export async function handleRequest(
       );
       if (request.method === "POST" && submissionUploadMatch) {
         return await submitImage(request, env, submissionUploadMatch[1]);
+      }
+      const submissionImageLinksMatch = url.pathname.match(
+        /^\/api\/submissions\/(\d+)\/image-links$/,
+      );
+      if (request.method === "GET" && submissionImageLinksMatch) {
+        return await readSubmissionImageLinks(request, env, submissionImageLinksMatch[1]);
       }
       const submissionImageMatch = url.pathname.match(/^\/api\/submissions\/(\d+)\/image$/);
       if (request.method === "GET" && submissionImageMatch) {

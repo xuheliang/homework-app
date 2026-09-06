@@ -14,6 +14,13 @@ interface StorageBucket {
   ): Promise<{ data: unknown; error: StorageError | null }>;
   download(path: string): Promise<{ data: Blob | ArrayBuffer | null; error: StorageError | null }>;
   remove(paths: string[]): Promise<{ data: unknown; error: StorageError | null }>;
+  createSignedUrls?(
+    paths: string[],
+    expiresInSeconds: number,
+  ): Promise<{
+    data: Array<{ path?: string; signedUrl?: string }> | null;
+    error: StorageError | null;
+  }>;
 }
 
 export interface CloudBaseStorageClient {
@@ -64,6 +71,33 @@ export function createCloudBaseStorage(storage: CloudBaseStorageClient): Homewor
     async delete(key) {
       const result = await bucket.remove([key]);
       if (result.error && !isNotFound(result.error)) throw message("delete", result.error);
+    },
+
+    async signedUrls(keys, expiresInSeconds) {
+      if (!bucket.createSignedUrls) throw new Error("CloudBase storage signed URLs are unavailable");
+      const requested = new Set(keys);
+      const result = await bucket.createSignedUrls(keys, expiresInSeconds);
+      if (result.error) throw message("create signed URLs", result.error);
+      const urls = new Map<string, string>();
+      for (const entry of result.data ?? []) {
+        if (!entry.path || !requested.has(entry.path) || !entry.signedUrl) {
+          throw new Error("CloudBase storage returned an invalid signed URL");
+        }
+        let parsed: URL;
+        try {
+          parsed = new URL(entry.signedUrl);
+        } catch {
+          throw new Error("CloudBase storage returned an invalid signed URL");
+        }
+        if (parsed.protocol !== "https:") {
+          throw new Error("CloudBase storage returned an invalid signed URL");
+        }
+        urls.set(entry.path, parsed.toString());
+      }
+      if (urls.size !== requested.size) {
+        throw new Error("CloudBase storage returned an invalid signed URL");
+      }
+      return urls;
     },
   };
 }

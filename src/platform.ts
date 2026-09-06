@@ -9,6 +9,7 @@ export interface HomeworkImageStore {
   put(key: string, value: ArrayBuffer): Promise<void>;
   get(key: string, type: "arrayBuffer"): Promise<ArrayBuffer | null>;
   delete(key: string): Promise<void>;
+  signedUrls?(keys: string[], expiresInSeconds: number): Promise<Map<string, string>>;
 }
 
 export interface HomeworkEnvironment {

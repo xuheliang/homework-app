@@ -1046,20 +1046,17 @@ describe("worker", () => {
         id: number;
         version: number;
         isLate: boolean;
-        imageUrl: string;
-        images: Array<{ id: number; position: number; url: string; thumbnailUrl: string }>;
+        images: Array<{ id: number; position: number; thumbnailAvailable: boolean }>;
       };
     }>();
 
     expect(response.status).toBe(201);
     expect(body.submission).toMatchObject({ version: 1, isLate: true });
-    expect(body.submission.imageUrl).toBe(`/api/submissions/${body.submission.id}/image`);
     expect(body.submission.images).toEqual([
       {
         id: expect.any(Number),
         position: 0,
-        url: expect.stringMatching(/^\/api\/submission-images\/\d+$/),
-        thumbnailUrl: expect.stringMatching(/^\/api\/submission-images\/\d+\/thumbnail$/),
+        thumbnailAvailable: true,
       },
     ]);
     expect((await env.SUBMISSIONS.list()).keys).toHaveLength(2);
@@ -1278,9 +1275,15 @@ describe("worker", () => {
       body: uploadImages([imageFile("first"), imageFile("second", "image/webp")]),
     });
     const submission = (await upload.json<{
-      submission: { images: Array<{ id: number; url: string }> };
+      submission: { id: number; images: Array<{ id: number }> };
     }>()).submission;
-    const secondUrl = submission.images[1].url;
+    const linkResponse = await api(
+      `/api/submissions/${submission.id}/image-links?kind=original`,
+      { headers: { cookie: ownerCookie } },
+    );
+    const secondUrl = (await linkResponse.json<{
+      images: Array<{ url: string }>;
+    }>()).images[1].url;
 
     const ownerRead = await api(secondUrl, { headers: { cookie: ownerCookie } });
     const adminRead = await api(secondUrl, { headers: { cookie: adminCookie } });

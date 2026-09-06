@@ -47,4 +47,39 @@ describe("CloudBase private storage adapter", () => {
       "CloudBase storage upload failed: denied",
     );
   });
+
+  it("creates validated ten-minute signed URLs for private objects", async () => {
+    const createSignedUrls = vi.fn().mockResolvedValue({
+      data: [
+        { path: "a.png", signedUrl: "https://storage.example/a.png?token=one" },
+        { path: "b.jpg", signedUrl: "https://storage.example/b.jpg?token=two" },
+      ],
+      error: null,
+    });
+    const store = createCloudBaseStorage({
+      from: () => ({
+        upload: vi.fn(), download: vi.fn(), remove: vi.fn(), createSignedUrls,
+      }),
+    });
+
+    await expect(store.signedUrls?.(["a.png", "b.jpg"], 600)).resolves.toEqual(new Map([
+      ["a.png", "https://storage.example/a.png?token=one"],
+      ["b.jpg", "https://storage.example/b.jpg?token=two"],
+    ]));
+    expect(createSignedUrls).toHaveBeenCalledWith(["a.png", "b.jpg"], 600);
+  });
+
+  it("rejects insecure or unrelated signed URLs", async () => {
+    const store = createCloudBaseStorage({
+      from: () => ({
+        upload: vi.fn(), download: vi.fn(), remove: vi.fn(),
+        createSignedUrls: vi.fn().mockResolvedValue({
+          data: [{ path: "other.png", signedUrl: "http://storage.example/other.png" }],
+          error: null,
+        }),
+      }),
+    });
+
+    await expect(store.signedUrls?.(["a.png"], 600)).rejects.toThrow("invalid signed URL");
+  });
 });
