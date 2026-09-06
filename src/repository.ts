@@ -1239,6 +1239,135 @@ export async function deleteArchivedAssignment(
   return existing ? "INVALID_STATE" : "NOT_FOUND";
 }
 
+export interface MonthBounds {
+  month: string;
+  start: number;
+  end: number;
+}
+
+export interface MonthlyCleanupPreview {
+  month: string;
+  assignments: number;
+  targets: number;
+  submissions: number;
+  originals: number;
+  thumbnails: number;
+  bytes: number;
+}
+
+interface MonthlyCleanupRow {
+  assignments: number;
+  targets: number;
+  submissions: number;
+  originals: number;
+  thumbnails: number;
+  bytes: number;
+}
+
+const monthlyCleanupMetricsSql = `
+  SELECT
+    (SELECT count(*) FROM assignments a WHERE a.due_at >= ? AND a.due_at < ?) AS assignments,
+    (SELECT count(*) FROM assignment_targets t JOIN assignments a ON a.id = t.assignment_id
+      WHERE a.due_at >= ? AND a.due_at < ?) AS targets,
+    (SELECT count(*) FROM submissions s JOIN assignments a ON a.id = s.assignment_id
+      WHERE a.due_at >= ? AND a.due_at < ?) AS submissions,
+    (SELECT count(*) FROM submission_images i
+      JOIN submissions s ON s.id = i.submission_id JOIN assignments a ON a.id = s.assignment_id
+      WHERE a.due_at >= ? AND a.due_at < ?) AS originals,
+    (SELECT count(*) FROM submission_images i
+      JOIN submissions s ON s.id = i.submission_id JOIN assignments a ON a.id = s.assignment_id
+      WHERE a.due_at >= ? AND a.due_at < ? AND i.thumbnail_key IS NOT NULL) AS thumbnails,
+    (SELECT COALESCE(sum(i.file_size + COALESCE(i.thumbnail_size, 0)), 0) FROM submission_images i
+      JOIN submissions s ON s.id = i.submission_id JOIN assignments a ON a.id = s.assignment_id
+      WHERE a.due_at >= ? AND a.due_at < ?) AS bytes`;
+
+function monthlyCleanupMetricBindings(bounds: MonthBounds): number[] {
+  return Array.from({ length: 6 }, () => [bounds.start, bounds.end]).flat();
+}
+
+function monthlyCleanupGuard(expected: MonthlyCleanupPreview): { sql: string; values: number[] } {
+  const fields: Array<keyof MonthlyCleanupRow> = [
+    "assignments", "targets", "submissions", "originals", "thumbnails", "bytes",
+  ];
+  return {
+    sql: fields.map((field) => `(summary.${field} = ?)`).join(" AND "),
+    values: fields.map((field) => expected[field]),
+  };
+}
+
+export async function previewMonthlyCleanup(
+  db: HomeworkDatabase,
+  bounds: MonthBounds,
+): Promise<MonthlyCleanupPreview> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<MonthlyCleanupPreview>("preview_monthly_cleanup", { ...bounds });
+  }
+  const row = await db.prepare(monthlyCleanupMetricsSql)
+    .bind(...monthlyCleanupMetricBindings(bounds))
+    .first<MonthlyCleanupRow>();
+  if (!row) throw new Error("MONTHLY_CLEANUP_PREVIEW_FAILED");
+  return { month: bounds.month, ...row };
+}
+
+export async function deleteMonthlyAssignments(
+  db: HomeworkDatabase,
+  bounds: MonthBounds,
+  expected: MonthlyCleanupPreview,
+  now = Date.now(),
+): Promise<MonthlyCleanupPreview | "PREVIEW_CHANGED"> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<MonthlyCleanupPreview | "PREVIEW_CHANGED">("delete_monthly_assignments", {
+      ...bounds,
+      expected,
+      now,
+    });
+  }
+  const guard = monthlyCleanupGuard(expected);
+  const guardedSummary = `EXISTS (
+    SELECT 1 FROM (${monthlyCleanupMetricsSql}) summary WHERE ${guard.sql}
+  )`;
+  const summaryBindings = [...monthlyCleanupMetricBindings(bounds), ...guard.values];
+  const [matched] = await db.batch<{ matches: number }>([
+    db.prepare(
+      `SELECT CASE WHEN ${guardedSummary} THEN 1 ELSE 0 END AS matches`,
+    ).bind(...summaryBindings),
+    db.prepare(
+      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+       SELECT keys.object_key, ?
+       FROM (
+         SELECT i.object_key
+         FROM submission_images i
+         JOIN submissions s ON s.id = i.submission_id
+         JOIN assignments a ON a.id = s.assignment_id
+         WHERE a.due_at >= ? AND a.due_at < ?
+         UNION
+         SELECT i.thumbnail_key AS object_key
+         FROM submission_images i
+         JOIN submissions s ON s.id = i.submission_id
+         JOIN assignments a ON a.id = s.assignment_id
+         WHERE a.due_at >= ? AND a.due_at < ? AND i.thumbnail_key IS NOT NULL
+         UNION
+         SELECT s.object_key
+         FROM submissions s JOIN assignments a ON a.id = s.assignment_id
+         WHERE a.due_at >= ? AND a.due_at < ?
+       ) keys
+       WHERE ${guardedSummary}`,
+    ).bind(
+      now,
+      bounds.start, bounds.end,
+      bounds.start, bounds.end,
+      bounds.start, bounds.end,
+      ...summaryBindings,
+    ),
+    db.prepare(
+      `DELETE FROM assignments
+       WHERE due_at >= ? AND due_at < ? AND ${guardedSummary}`,
+    ).bind(bounds.start, bounds.end, ...summaryBindings),
+  ]);
+  if (matched.results[0]?.matches !== 1) return "PREVIEW_CHANGED";
+  return expected;
+}
+
 export interface SubmissionView {
   id: number;
   assignmentId: number;

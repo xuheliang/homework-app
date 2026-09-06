@@ -342,6 +342,74 @@ BEGIN
       DELETE FROM assignments WHERE id = v_assignment_id AND status = 'archived';
       RETURN to_jsonb('DELETED'::TEXT);
 
+    WHEN 'preview_monthly_cleanup' THEN
+      RETURN jsonb_build_object(
+        'month', p_payload->>'month',
+        'assignments', (SELECT count(*) FROM assignments a
+          WHERE a.due_at >= (p_payload->>'start')::BIGINT
+            AND a.due_at < (p_payload->>'end')::BIGINT),
+        'targets', (SELECT count(*) FROM assignment_targets t
+          JOIN assignments a ON a.id = t.assignment_id
+          WHERE a.due_at >= (p_payload->>'start')::BIGINT
+            AND a.due_at < (p_payload->>'end')::BIGINT),
+        'submissions', (SELECT count(*) FROM submissions s
+          JOIN assignments a ON a.id = s.assignment_id
+          WHERE a.due_at >= (p_payload->>'start')::BIGINT
+            AND a.due_at < (p_payload->>'end')::BIGINT),
+        'originals', (SELECT count(*) FROM submission_images i
+          JOIN submissions s ON s.id = i.submission_id
+          JOIN assignments a ON a.id = s.assignment_id
+          WHERE a.due_at >= (p_payload->>'start')::BIGINT
+            AND a.due_at < (p_payload->>'end')::BIGINT),
+        'thumbnails', (SELECT count(*) FROM submission_images i
+          JOIN submissions s ON s.id = i.submission_id
+          JOIN assignments a ON a.id = s.assignment_id
+          WHERE a.due_at >= (p_payload->>'start')::BIGINT
+            AND a.due_at < (p_payload->>'end')::BIGINT
+            AND i.thumbnail_key IS NOT NULL),
+        'bytes', (SELECT COALESCE(sum(i.file_size + COALESCE(i.thumbnail_size, 0)), 0)
+          FROM submission_images i
+          JOIN submissions s ON s.id = i.submission_id
+          JOIN assignments a ON a.id = s.assignment_id
+          WHERE a.due_at >= (p_payload->>'start')::BIGINT
+            AND a.due_at < (p_payload->>'end')::BIGINT)
+      );
+
+    WHEN 'delete_monthly_assignments' THEN
+      v_preview := homework_classroom_operation('preview_monthly_cleanup', p_payload);
+      IF v_preview IS DISTINCT FROM p_payload->'expected' THEN
+        RETURN to_jsonb('PREVIEW_CHANGED'::TEXT);
+      END IF;
+      v_now := (p_payload->>'now')::BIGINT;
+      INSERT INTO image_deletion_queue (object_key, queued_at)
+      SELECT keys.object_key, v_now
+      FROM (
+        SELECT i.object_key
+        FROM submission_images i
+        JOIN submissions s ON s.id = i.submission_id
+        JOIN assignments a ON a.id = s.assignment_id
+        WHERE a.due_at >= (p_payload->>'start')::BIGINT
+          AND a.due_at < (p_payload->>'end')::BIGINT
+        UNION
+        SELECT i.thumbnail_key
+        FROM submission_images i
+        JOIN submissions s ON s.id = i.submission_id
+        JOIN assignments a ON a.id = s.assignment_id
+        WHERE a.due_at >= (p_payload->>'start')::BIGINT
+          AND a.due_at < (p_payload->>'end')::BIGINT
+          AND i.thumbnail_key IS NOT NULL
+        UNION
+        SELECT s.object_key
+        FROM submissions s JOIN assignments a ON a.id = s.assignment_id
+        WHERE a.due_at >= (p_payload->>'start')::BIGINT
+          AND a.due_at < (p_payload->>'end')::BIGINT
+      ) keys
+      ON CONFLICT (object_key) DO NOTHING;
+      DELETE FROM assignments a
+      WHERE a.due_at >= (p_payload->>'start')::BIGINT
+        AND a.due_at < (p_payload->>'end')::BIGINT;
+      RETURN v_preview;
+
     WHEN 'list_classes' THEN
       RETURN COALESCE((
         SELECT jsonb_agg(homework_class_json(c.id) ORDER BY c.created_at, c.id)
@@ -847,6 +915,8 @@ BEGIN
     'clear_students',
     'discard_referenced_queued_image_keys',
     'delete_archived_assignment',
+    'preview_monthly_cleanup',
+    'delete_monthly_assignments',
     'create_class',
     'rename_class',
     'delete_class',

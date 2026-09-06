@@ -29,8 +29,10 @@ import {
 } from "./image-store";
 import {
   answerLength,
+  beijingMonthBounds,
   MAX_FEEDBACK_CHARS,
   MAX_STUDENTS,
+  monthlyConfirmText,
   parseClassName,
   parseQuestions,
   parseTargetSelection,
@@ -49,11 +51,13 @@ import {
   type AssignmentView,
   type AssignmentScope,
   type AssignmentStateAction,
+  type MonthlyCleanupPreview,
   clearStudents,
   consumeStudentImportPreview,
   createAssignmentRecord,
   createClass,
   deleteClass,
+  deleteMonthlyAssignments,
   deleteExpiredStudentImportPreviews,
   deleteSessionRecord,
   deleteArchivedAssignment,
@@ -69,6 +73,7 @@ import {
   markImageDeletesFailed,
   markImageDeletesSucceeded,
   markReminderRead,
+  previewMonthlyCleanup,
   queuedImageKeys,
   queueImageDeletionKeys,
   saveSubmissionWithImages,
@@ -1029,6 +1034,53 @@ async function readSubmissionImageLinks(
   });
 }
 
+function cleanupBounds(month: string) {
+  const bounds = beijingMonthBounds(month);
+  if (bounds.end > Date.now()) throw new ApiError(400, "只能清理已结束的月份");
+  return { month, ...bounds };
+}
+
+function parseCleanupExpected(value: unknown, month: string): MonthlyCleanupPreview {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiError(400, "清理预览数据无效");
+  }
+  const input = value as Record<string, unknown>;
+  const fields = ["assignments", "targets", "submissions", "originals", "thumbnails", "bytes"] as const;
+  const numbers = Object.fromEntries(fields.map((field) => {
+    const number = input[field];
+    if (!Number.isSafeInteger(number) || (number as number) < 0) {
+      throw new ApiError(400, "清理预览数据无效");
+    }
+    return [field, number];
+  })) as unknown as Omit<MonthlyCleanupPreview, "month">;
+  if (input.month !== month) throw new ApiError(400, "清理预览月份不一致");
+  return { month, ...numbers };
+}
+
+async function previewCleanupMonth(request: Request, env: Env): Promise<Response> {
+  await requireAdmin(request, env);
+  const month = new URL(request.url).searchParams.get("month") ?? "";
+  return json(await previewMonthlyCleanup(env.DB, cleanupBounds(month)));
+}
+
+async function deleteCleanupMonth(request: Request, env: Env): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const body = await readJsonObject(request);
+  const month = typeof body.month === "string" ? body.month : "";
+  const bounds = cleanupBounds(month);
+  if (body.confirm !== monthlyConfirmText(month)) {
+    throw new ApiError(400, `请输入“${monthlyConfirmText(month)}”确认清理`);
+  }
+  const expected = parseCleanupExpected(body.expected, month);
+  const deleted = await deleteMonthlyAssignments(env.DB, bounds, expected);
+  if (deleted === "PREVIEW_CHANGED") {
+    throw new ApiError(409, "数据已变化，请重新预览后再清理");
+  }
+  await flushImageDeletionQueueBestEffort(env);
+  return json({ deleted });
+}
+
 export async function handleRequest(
   request: Request,
   environment: HomeworkEnvironment,
@@ -1057,6 +1109,12 @@ export async function handleRequest(
       }
       if (request.method === "POST" && url.pathname === "/api/reminders/read") {
         return await readReminder(request, env);
+      }
+      if (request.method === "GET" && url.pathname === "/api/admin/cleanup/monthly-preview") {
+        return await previewCleanupMonth(request, env);
+      }
+      if (request.method === "DELETE" && url.pathname === "/api/admin/cleanup/monthly") {
+        return await deleteCleanupMonth(request, env);
       }
       if (url.pathname === "/api/admin/classes") {
         if (request.method === "GET") return await classesOverview(request, env);

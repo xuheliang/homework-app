@@ -44,9 +44,9 @@
       },
       "triggers": [
         {
-          "name": "cleanup-every-15-minutes",
+          "name": "cleanup-weekly",
           "type": "timer",
-          "config": "0 */15 * * * * *"
+          "config": "0 0 3 * * 1 *"
         }
       ],
       "ignore": [

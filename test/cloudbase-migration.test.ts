@@ -105,6 +105,8 @@ describe("CloudBase classroom workflows migration", () => {
     expect(classroomSql).toMatch(/position BETWEEN 0 AND 11/i);
     expect(classroomSql).toContain("thumbnail_key");
     expect(classroomSql).toContain("thumbnail_size");
+    expect(classroomSql).toContain("preview_monthly_cleanup");
+    expect(classroomSql).toContain("delete_monthly_assignments");
   });
 
   it("routes class persistence and snapshot publishing through the secured RPC", () => {

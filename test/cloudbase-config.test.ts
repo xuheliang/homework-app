@@ -32,7 +32,11 @@ describe("CloudBase deployment configuration", () => {
         envVariables: expect.objectContaining({
           CLOUDBASE_APIKEY: "{{env.CLOUDBASE_APIKEY}}",
         }),
-        triggers: [expect.objectContaining({ type: "timer", config: "0 */15 * * * * *" })],
+        triggers: [expect.objectContaining({
+          name: "cleanup-weekly",
+          type: "timer",
+          config: "0 0 3 * * 1 *",
+        })],
       }),
     ]));
   });
