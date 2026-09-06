@@ -32,6 +32,7 @@ import {
   parseClassName,
   parseQuestions,
   parseTargetSelection,
+  validateAnswers,
 } from "./classroom-domain";
 import {
   classifyRosterRows,
@@ -658,7 +659,8 @@ async function changeAssignmentState(
 
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_TOTAL_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_COUNT = 12;
+const MAX_REQUEST_IMAGE_BYTES = 24 * 1024 * 1024;
 
 function imageExtension(contentType: string): string {
   return {
@@ -687,9 +689,22 @@ async function submitImage(
   } catch {
     throw new ApiError(400, "图片上传内容无效");
   }
+  const answerFields = form.getAll("answers");
+  if (answerFields.length > 1 || (answerFields[0] !== undefined && typeof answerFields[0] !== "string")) {
+    throw new ApiError(400, "简答题答案无效");
+  }
+  let rawAnswers: unknown = [];
+  if (typeof answerFields[0] === "string") {
+    try {
+      rawAnswers = JSON.parse(answerFields[0]);
+    } catch {
+      throw new ApiError(400, "简答题答案无效");
+    }
+  }
+  const answers = validateAnswers(assignment.questions, rawAnswers);
   const files = form.getAll("images");
-  if (files.length === 0 || files.length > 5 || files.some((file) => !(file instanceof File))) {
-    throw new ApiError(400, "请选择 1 至 5 张作业截图");
+  if (files.length === 0 || files.length > MAX_IMAGE_COUNT || files.some((file) => !(file instanceof File))) {
+    throw new ApiError(400, `请选择 1 至 ${MAX_IMAGE_COUNT} 张作业截图`);
   }
   const images = files as File[];
   for (const image of images) {
@@ -697,8 +712,8 @@ async function submitImage(
     if (image.size === 0) throw new ApiError(400, "图片不能为空");
     if (image.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
   }
-  if (images.reduce((total, image) => total + image.size, 0) > MAX_TOTAL_IMAGE_BYTES) {
-    throw new ApiError(413, "图片总大小不能超过 5 MiB");
+  if (images.reduce((total, image) => total + image.size, 0) > MAX_REQUEST_IMAGE_BYTES) {
+    throw new ApiError(413, "图片总大小不能超过 24 MiB");
   }
   const newImages = await Promise.all(images.map(async (image) => ({
     objectKey: `submissions/${assignmentId}/${session.studentId}/${crypto.randomUUID()}.${imageExtension(image.type)}`,
@@ -726,6 +741,7 @@ async function submitImage(
         assignmentId,
         studentId: session.studentId!,
         images: newImages,
+        answers,
         submittedAt,
       }),
     );
@@ -744,6 +760,7 @@ async function submitImage(
         version: submission.version,
         submittedAt: submission.submittedAt,
         isLate: submission.isLate,
+        answers: submission.answers,
         imageUrl: `/api/submissions/${submission.id}/image`,
         images: publicImages(submission.images),
       },

@@ -125,6 +125,43 @@ AS $$
   WHERE a.id = p_assignment_id;
 $$;
 
+CREATE OR REPLACE FUNCTION homework_submission_json(p_submission_id BIGINT)
+RETURNS JSONB
+LANGUAGE SQL
+STABLE
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+  SELECT jsonb_build_object(
+    'id', s.id,
+    'assignmentId', s.assignment_id,
+    'studentId', s.student_id,
+    'objectKey', s.object_key,
+    'contentType', s.content_type,
+    'fileSize', s.file_size,
+    'version', s.version,
+    'submittedAt', s.submitted_at,
+    'isLate', s.is_late,
+    'images', COALESCE((
+      SELECT jsonb_agg(homework_image_json(i.id) ORDER BY i.position)
+      FROM submission_images i
+      WHERE i.submission_id = s.id
+    ), '[]'::jsonb),
+    'answers', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'questionId', a.question_id,
+        'answer', a.answer,
+        'updatedAt', a.updated_at
+      ) ORDER BY q.position)
+      FROM submission_answers a
+      JOIN assignment_questions q ON q.id = a.question_id
+      WHERE a.submission_id = s.id
+    ), '[]'::jsonb)
+  )
+  FROM submissions s
+  WHERE s.id = p_submission_id;
+$$;
+
 CREATE OR REPLACE FUNCTION homework_class_json(p_class_id BIGINT)
 RETURNS JSONB
 LANGUAGE SQL
@@ -162,8 +199,13 @@ DECLARE
   v_added INTEGER;
   v_assignment_id BIGINT;
   v_class_id BIGINT;
+  v_student_id BIGINT;
+  v_submission_id BIGINT;
+  v_due_at BIGINT;
   v_preview JSONB;
   v_item JSONB;
+  v_first JSONB;
+  v_prior JSONB;
 BEGIN
   CASE p_operation
     WHEN 'list_classes' THEN
@@ -336,6 +378,106 @@ BEGIN
         ), '[]'::jsonb)
       );
 
+    WHEN 'target_assignment' THEN
+      SELECT jsonb_build_object(
+        'dueAt', a.due_at,
+        'status', a.status,
+        'questions', homework_assignment_json(a.id)->'questions'
+      ) INTO v_preview
+      FROM assignments a
+      JOIN assignment_targets t ON t.assignment_id = a.id
+      WHERE a.id = (p_payload->>'assignmentId')::BIGINT
+        AND t.student_id = (p_payload->>'studentId')::BIGINT;
+      RETURN v_preview;
+
+    WHEN 'save_submission_with_images' THEN
+      v_assignment_id := (p_payload->>'assignmentId')::BIGINT;
+      v_student_id := (p_payload->>'studentId')::BIGINT;
+      v_now := (p_payload->>'submittedAt')::BIGINT;
+      IF jsonb_typeof(p_payload->'images') <> 'array'
+         OR jsonb_array_length(p_payload->'images') NOT BETWEEN 1 AND 12 THEN
+        RAISE EXCEPTION 'INVALID_SUBMISSION_IMAGES';
+      END IF;
+      IF jsonb_typeof(COALESCE(p_payload->'answers', '[]'::jsonb)) <> 'array'
+         OR EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements(COALESCE(p_payload->'answers', '[]'::jsonb)) entry
+           LEFT JOIN assignment_questions q
+             ON q.id = (entry->>'questionId')::BIGINT
+           WHERE q.id IS NULL OR q.assignment_id <> v_assignment_id
+         ) THEN
+        RAISE EXCEPTION 'INVALID_SUBMISSION_ANSWERS';
+      END IF;
+      SELECT a.due_at INTO v_due_at
+      FROM assignments a
+      JOIN assignment_targets t ON t.assignment_id = a.id
+      WHERE a.id = v_assignment_id AND t.student_id = v_student_id
+        AND a.status = 'published'
+      FOR UPDATE OF a;
+      IF NOT FOUND THEN RETURN to_jsonb('SUBMISSION_NOT_ELIGIBLE'::TEXT); END IF;
+
+      SELECT COALESCE(jsonb_agg(object_key), '[]'::jsonb) INTO v_prior
+      FROM (
+        SELECT s.object_key
+        FROM submissions s
+        WHERE s.assignment_id = v_assignment_id AND s.student_id = v_student_id
+        UNION
+        SELECT i.object_key
+        FROM submission_images i
+        JOIN submissions s ON s.id = i.submission_id
+        WHERE s.assignment_id = v_assignment_id AND s.student_id = v_student_id
+      ) prior;
+      INSERT INTO image_deletion_queue (object_key, queued_at)
+      SELECT value, v_now FROM jsonb_array_elements_text(v_prior)
+      ON CONFLICT (object_key) DO NOTHING;
+
+      v_first := (p_payload->'images')->0;
+      INSERT INTO submissions (
+        assignment_id, student_id, object_key, content_type, file_size,
+        version, submitted_at, is_late
+      ) VALUES (
+        v_assignment_id,
+        v_student_id,
+        v_first->>'objectKey',
+        v_first->>'contentType',
+        (v_first->>'fileSize')::BIGINT,
+        1,
+        v_now,
+        v_now > v_due_at
+      )
+      ON CONFLICT (assignment_id, student_id) DO UPDATE SET
+        object_key = EXCLUDED.object_key,
+        content_type = EXCLUDED.content_type,
+        file_size = EXCLUDED.file_size,
+        version = submissions.version + 1,
+        submitted_at = EXCLUDED.submitted_at,
+        is_late = EXCLUDED.is_late
+      RETURNING id INTO v_submission_id;
+
+      DELETE FROM submission_images WHERE submission_id = v_submission_id;
+      INSERT INTO submission_images (
+        submission_id, object_key, content_type, file_size, position, created_at
+      )
+      SELECT
+        v_submission_id,
+        entry.item->>'objectKey',
+        entry.item->>'contentType',
+        (entry.item->>'fileSize')::BIGINT,
+        (entry.ordinality - 1)::INTEGER,
+        v_now
+      FROM jsonb_array_elements(p_payload->'images')
+        WITH ORDINALITY AS entry(item, ordinality);
+      DELETE FROM submission_answers WHERE submission_id = v_submission_id;
+      INSERT INTO submission_answers (submission_id, question_id, answer, updated_at)
+      SELECT
+        v_submission_id,
+        (entry->>'questionId')::BIGINT,
+        entry->>'answer',
+        v_now
+      FROM jsonb_array_elements(COALESCE(p_payload->'answers', '[]'::jsonb)) entry;
+      RETURN homework_submission_json(v_submission_id)
+        || jsonb_build_object('obsoleteObjectKeys', v_prior);
+
     WHEN 'save_student_import_preview' THEN
       INSERT INTO student_import_previews (
         token_hash, owner_session_hash, class_id, file_sha256,
@@ -459,6 +601,8 @@ BEGIN
     'resolve_assignment_targets',
     'create_assignment',
     'assignment_status',
+    'target_assignment',
+    'save_submission_with_images',
     'save_student_import_preview',
     'student_import_preview',
     'consume_student_import_preview',

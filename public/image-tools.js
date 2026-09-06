@@ -1,7 +1,7 @@
-export const MAX_IMAGE_COUNT = 5;
-export const TARGET_IMAGE_BYTES = 1024 * 1024;
+export const MAX_IMAGE_COUNT = 12;
+export const TARGET_IMAGE_BYTES = 800 * 1024;
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-export const MAX_TOTAL_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024;
 export const SUPPORTED_IMAGE_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -14,7 +14,7 @@ const COMPRESSION_QUALITIES = [0.88, 0.8, 0.72, 0.64, 0.56];
 export function validateImageFiles(files) {
   const selected = Array.from(files ?? []);
   if (selected.length === 0) throw new Error("请至少选择 1 张图片");
-  if (selected.length > MAX_IMAGE_COUNT) throw new Error("最多选择 5 张图片");
+  if (selected.length > MAX_IMAGE_COUNT) throw new Error("最多选择 12 张图片");
 
   for (const file of selected) {
     if (!SUPPORTED_IMAGE_TYPES.has(file?.type)) {
@@ -32,7 +32,7 @@ export function validateImageFiles(files) {
 
 export function validateImageTotalSize(files) {
   const total = Array.from(files ?? []).reduce((sum, file) => sum + Number(file?.size ?? 0), 0);
-  if (total > MAX_TOTAL_IMAGE_BYTES) throw new Error("图片总大小不能超过 5 MiB");
+  if (total > MAX_TOTAL_IMAGE_BYTES) throw new Error("图片总大小不能超过 10 MiB");
   return total;
 }
 
@@ -53,10 +53,11 @@ export function scaledDimensions(width, height, maxDimension = 2000) {
 
 export function formatBytes(bytes) {
   const value = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
-  if (value < TARGET_IMAGE_BYTES) {
+  const mebibyte = 1024 * 1024;
+  if (value < mebibyte) {
     return `${Math.max(1, Math.round(value / 1024))} KB`;
   }
-  return `${(value / TARGET_IMAGE_BYTES).toFixed(1)} MB`;
+  return `${(value / mebibyte).toFixed(1)} MB`;
 }
 
 function matchesAscii(bytes, offset, text) {

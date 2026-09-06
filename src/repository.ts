@@ -677,6 +677,7 @@ export interface AssignmentView {
     isLate: boolean;
     version: number;
     images: SubmissionImageView[];
+    answers: SubmissionAnswerView[];
   } | null;
 }
 
@@ -684,6 +685,7 @@ function assignmentView(
   row: AssignmentRow,
   imagesBySubmission = new Map<number, SubmissionImageView[]>(),
   questionsByAssignment = new Map<number, AssignmentQuestionView[]>(),
+  answersBySubmission = new Map<number, SubmissionAnswerView[]>(),
 ): AssignmentView {
   const total = row.total;
   const submitted = row.submitted;
@@ -710,6 +712,7 @@ function assignmentView(
                 isLate: row.is_late === 1,
                 version: row.version!,
                 images: imagesBySubmission.get(row.submission_id) ?? [],
+                answers: answersBySubmission.get(row.submission_id) ?? [],
               },
         }),
   };
@@ -859,7 +862,11 @@ export async function listStudentAssignments(
     result.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
   );
   const questions = await loadAssignmentQuestions(db, result.results.map((row) => row.id));
-  return result.results.map((row) => assignmentView(row, images, questions));
+  const answers = await loadSubmissionAnswers(
+    db,
+    result.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
+  );
+  return result.results.map((row) => assignmentView(row, images, questions, answers));
 }
 
 interface StatusRow {
@@ -913,6 +920,10 @@ export async function assignmentStatus(db: HomeworkDatabase, assignmentId: numbe
     rows.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
   );
   const questions = await loadAssignmentQuestions(db, [assignmentId]);
+  const answers = await loadSubmissionAnswers(
+    db,
+    rows.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
+  );
   const students = rows.results.map((row) => ({
     id: row.id,
     name: row.display_name,
@@ -928,6 +939,7 @@ export async function assignmentStatus(db: HomeworkDatabase, assignmentId: numbe
             isLate: row.is_late === 1,
             version: row.version!,
             images: images.get(row.submission_id) ?? [],
+            answers: answers.get(row.submission_id) ?? [],
           },
         }),
   }));
@@ -1106,6 +1118,13 @@ export interface SubmissionView {
   submittedAt: number;
   isLate: boolean;
   images: SubmissionImageView[];
+  answers: SubmissionAnswerView[];
+}
+
+export interface SubmissionAnswerView {
+  questionId: number;
+  answer: string;
+  updatedAt: number;
 }
 
 export interface SubmissionImageView {
@@ -1155,6 +1174,13 @@ interface SubmissionImageJoinRow {
   legacy_version: number;
 }
 
+interface SubmissionAnswerRow {
+  submission_id: number;
+  question_id: number;
+  answer: string;
+  updated_at: number;
+}
+
 export interface LegacySubmissionImageSnapshot {
   submissionId: number;
   objectKey: string;
@@ -1162,7 +1188,11 @@ export interface LegacySubmissionImageSnapshot {
   needsRepair: boolean;
 }
 
-function submissionView(row: SubmissionRow, images: SubmissionImageView[] = []): SubmissionView {
+function submissionView(
+  row: SubmissionRow,
+  images: SubmissionImageView[] = [],
+  answers: SubmissionAnswerView[] = [],
+): SubmissionView {
   return {
     id: row.id,
     assignmentId: row.assignment_id,
@@ -1174,7 +1204,31 @@ function submissionView(row: SubmissionRow, images: SubmissionImageView[] = []):
     submittedAt: row.submitted_at,
     isLate: row.is_late === 1,
     images,
+    answers,
   };
+}
+
+async function loadSubmissionAnswers(
+  db: D1Database,
+  submissionIds: number[],
+): Promise<Map<number, SubmissionAnswerView[]>> {
+  const uniqueIds = [...new Set(submissionIds)];
+  const answers = new Map<number, SubmissionAnswerView[]>();
+  if (uniqueIds.length === 0) return answers;
+  const placeholders = uniqueIds.map(() => "?").join(",");
+  const result = await db.prepare(
+    `SELECT a.submission_id, a.question_id, a.answer, a.updated_at
+       FROM submission_answers a
+       JOIN assignment_questions q ON q.id = a.question_id
+      WHERE a.submission_id IN (${placeholders})
+      ORDER BY a.submission_id, q.position`,
+  ).bind(...uniqueIds).all<SubmissionAnswerRow>();
+  for (const row of result.results) {
+    const entries = answers.get(row.submission_id) ?? [];
+    entries.push({ questionId: row.question_id, answer: row.answer, updatedAt: row.updated_at });
+    answers.set(row.submission_id, entries);
+  }
+  return answers;
 }
 
 function submissionImageView(row: SubmissionImageRow): SubmissionImageView {
@@ -1326,9 +1380,17 @@ export async function targetAssignment(
   db: HomeworkDatabase,
   assignmentId: number,
   studentId: number,
-): Promise<{ dueAt: number; status: AssignmentStatus } | null> {
+): Promise<{
+  dueAt: number;
+  status: AssignmentStatus;
+  questions: AssignmentQuestionView[];
+} | null> {
   if (isCloudBaseDatabase(db)) {
-    return db.call<{ dueAt: number; status: AssignmentStatus } | null>("target_assignment", {
+    return db.call<{
+      dueAt: number;
+      status: AssignmentStatus;
+      questions: AssignmentQuestionView[];
+    } | null>("target_assignment", {
       assignmentId,
       studentId,
     });
@@ -1346,7 +1408,9 @@ export async function targetAssignment(
       archived_from_status: Exclude<AssignmentStatus, "archived"> | null;
       status_changed_at: number;
     }>();
-  return row ? { dueAt: row.due_at, status: row.status } : null;
+  if (!row) return null;
+  const questions = await loadAssignmentQuestions(db, [assignmentId]);
+  return { dueAt: row.due_at, status: row.status, questions: questions.get(assignmentId) ?? [] };
 }
 
 export async function existingSubmission(
@@ -1367,7 +1431,8 @@ export async function existingSubmission(
   if (!row) return null;
   await reconcileLegacySubmissionImages(db, row.id);
   const images = await loadSubmissionImages(db, [row.id]);
-  return submissionView(row, images.get(row.id) ?? []);
+  const answers = await loadSubmissionAnswers(db, [row.id]);
+  return submissionView(row, images.get(row.id) ?? [], answers.get(row.id) ?? []);
 }
 
 export class SubmissionNotEligibleError extends Error {
@@ -1382,6 +1447,7 @@ export async function saveSubmissionWithImages(
     assignmentId: number;
     studentId: number;
     images: Array<{ objectKey: string; contentType: string; fileSize: number }>;
+    answers?: Array<{ questionId: number; answer: string }>;
     submittedAt: number;
   },
 ): Promise<SubmissionView & { obsoleteObjectKeys: string[] }> {
@@ -1392,6 +1458,7 @@ export async function saveSubmissionWithImages(
     if (result === "SUBMISSION_NOT_ELIGIBLE") throw new SubmissionNotEligibleError();
     return result;
   }
+  const answers = values.answers ?? [];
   const prior = await db.prepare(
     `SELECT object_key FROM submissions WHERE assignment_id = ? AND student_id = ?
      UNION
@@ -1405,7 +1472,7 @@ export async function saveSubmissionWithImages(
     values.studentId,
   ).all<{ object_key: string }>();
   const firstImage = values.images[0];
-  if (!firstImage || values.images.length > 5) throw new Error("INVALID_SUBMISSION_IMAGES");
+  if (!firstImage || values.images.length > 12) throw new Error("INVALID_SUBMISSION_IMAGES");
   const eligible = `EXISTS (
     SELECT 1 FROM assignments a
     JOIN assignment_targets t ON t.assignment_id = a.id
@@ -1484,13 +1551,33 @@ export async function saveSubmissionWithImages(
       values.assignmentId,
       values.studentId,
     )),
+    db.prepare(`DELETE FROM submission_answers
+                 WHERE submission_id = ${submissionId} AND ${eligible}`)
+      .bind(values.assignmentId, values.studentId, values.assignmentId, values.studentId),
+    ...answers.map((answer) => db.prepare(
+      `INSERT INTO submission_answers (submission_id, question_id, answer, updated_at)
+       SELECT ${submissionId}, ?, ?, ? WHERE ${eligible}`,
+    ).bind(
+      values.assignmentId,
+      values.studentId,
+      answer.questionId,
+      answer.answer,
+      values.submittedAt,
+      values.assignmentId,
+      values.studentId,
+    )),
   ];
   const results = await db.batch<SubmissionRow | SubmissionImageRow>(statements);
   const row = results[2].results[0] as SubmissionRow | undefined;
   if (!row) throw new SubmissionNotEligibleError();
-  const imageResults = results.slice(4).map((result) => result.results[0] as SubmissionImageRow);
+  const imageResults = results.slice(4, 4 + values.images.length)
+    .map((result) => result.results[0] as SubmissionImageRow);
   return {
-    ...submissionView(row, imageResults.map(submissionImageView)),
+    ...submissionView(
+      row,
+      imageResults.map(submissionImageView),
+      answers.map((answer) => ({ ...answer, updatedAt: values.submittedAt })),
+    ),
     obsoleteObjectKeys: prior.results.map((image) => image.object_key),
   };
 }
@@ -1512,7 +1599,8 @@ export async function submissionById(
   if (!row) return null;
   await reconcileLegacySubmissionImages(db, row.id);
   const images = await loadSubmissionImages(db, [row.id]);
-  return submissionView(row, images.get(row.id) ?? []);
+  const answers = await loadSubmissionAnswers(db, [row.id]);
+  return submissionView(row, images.get(row.id) ?? [], answers.get(row.id) ?? []);
 }
 
 export async function submissionImageById(

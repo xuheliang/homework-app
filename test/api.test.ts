@@ -1105,7 +1105,7 @@ describe("worker", () => {
     expect(notTargeted.status).toBe(403);
   });
 
-  it("accepts exactly five ordered images", async () => {
+  it("accepts exactly twelve ordered images", async () => {
     const adminCookie = await loginAdmin();
     const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
     const assignment = await createAssignment(adminCookie, [student.id]);
@@ -1114,18 +1114,20 @@ describe("worker", () => {
     const response = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",
       headers: { cookie },
-      body: uploadImages([[1], [2], [3], [4], [5]].map((bytes) => imageFile(bytes))),
+      body: uploadImages(Array.from({ length: 12 }, (_, index) => imageFile([index + 1]))),
     });
     const body = await response.json<{
       submission: { images: Array<{ id: number; position: number; url: string }> };
     }>();
 
     expect(response.status).toBe(201);
-    expect(body.submission.images.map((image) => image.position)).toEqual([0, 1, 2, 3, 4]);
-    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(5);
+    expect(body.submission.images.map((image) => image.position)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index),
+    );
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(12);
   });
 
-  it("rejects an image group larger than five MiB", async () => {
+  it("rejects an image group larger than twenty-four MiB", async () => {
     const adminCookie = await loginAdmin();
     const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
     const assignment = await createAssignment(adminCookie, [student.id]);
@@ -1135,16 +1137,18 @@ describe("worker", () => {
       method: "POST",
       headers: { cookie },
       body: uploadImages([
-        new File([new Uint8Array(3 * 1024 * 1024)], "one.png", { type: "image/png" }),
-        new File([new Uint8Array(2 * 1024 * 1024 + 1)], "two.png", { type: "image/png" }),
+        new File([new Uint8Array(8 * 1024 * 1024)], "one.png", { type: "image/png" }),
+        new File([new Uint8Array(8 * 1024 * 1024)], "two.png", { type: "image/png" }),
+        new File([new Uint8Array(8 * 1024 * 1024)], "three.png", { type: "image/png" }),
+        new File([new Uint8Array(1)], "four.png", { type: "image/png" }),
       ]),
     });
 
     expect(response.status).toBe(413);
-    await expect(response.json()).resolves.toEqual({ error: "图片总大小不能超过 5 MiB" });
+    await expect(response.json()).resolves.toEqual({ error: "图片总大小不能超过 24 MiB" });
   });
 
-  it("rejects zero and six images", async () => {
+  it("rejects zero and thirteen images", async () => {
     const adminCookie = await loginAdmin();
     const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
     const assignment = await createAssignment(adminCookie, [student.id]);
@@ -1153,14 +1157,14 @@ describe("worker", () => {
     const zero = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST", headers: { cookie }, body: new FormData(),
     });
-    const six = await api(`/api/assignments/${assignment.id}/submission`, {
+    const thirteen = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",
       headers: { cookie },
-      body: uploadImages([[1], [2], [3], [4], [5], [6]].map((bytes) => imageFile(bytes))),
+      body: uploadImages(Array.from({ length: 13 }, (_, index) => imageFile([index + 1]))),
     });
 
     expect(zero.status).toBe(400);
-    expect(six.status).toBe(400);
+    expect(thirteen.status).toBe(400);
   });
 
   it("replaces the whole prior image group and increments the submission version once", async () => {
