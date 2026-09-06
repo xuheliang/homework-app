@@ -93,6 +93,28 @@ ALTER TABLE submission_images
 CREATE INDEX idx_submission_images_submission
   ON submission_images(submission_id, position);
 
+CREATE OR REPLACE FUNCTION homework_image_json(p_image_id BIGINT)
+RETURNS JSONB
+LANGUAGE SQL
+STABLE
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $$
+  SELECT jsonb_build_object(
+    'id', i.id,
+    'submissionId', i.submission_id,
+    'objectKey', i.object_key,
+    'contentType', i.content_type,
+    'fileSize', i.file_size,
+    'thumbnailObjectKey', i.thumbnail_key,
+    'thumbnailSize', i.thumbnail_size,
+    'position', i.position,
+    'createdAt', i.created_at
+  )
+  FROM submission_images i
+  WHERE i.id = p_image_id;
+$$;
+
 CREATE OR REPLACE FUNCTION homework_assignment_json(p_assignment_id BIGINT)
 RETURNS JSONB
 LANGUAGE SQL
@@ -241,8 +263,85 @@ DECLARE
   v_item JSONB;
   v_first JSONB;
   v_prior JSONB;
+  v_status TEXT;
 BEGIN
   CASE p_operation
+    WHEN 'delete_student' THEN
+      v_student_id := (p_payload->>'studentId')::BIGINT;
+      v_now := (p_payload->>'now')::BIGINT;
+      INSERT INTO image_deletion_queue (object_key, queued_at)
+      SELECT keys.object_key, v_now
+      FROM (
+        SELECT i.object_key
+        FROM submission_images i JOIN submissions s ON s.id = i.submission_id
+        WHERE s.student_id = v_student_id
+        UNION
+        SELECT i.thumbnail_key
+        FROM submission_images i JOIN submissions s ON s.id = i.submission_id
+        WHERE s.student_id = v_student_id AND i.thumbnail_key IS NOT NULL
+        UNION
+        SELECT s.object_key FROM submissions s WHERE s.student_id = v_student_id
+      ) keys
+      ON CONFLICT (object_key) DO NOTHING;
+      DELETE FROM students WHERE id = v_student_id;
+      GET DIAGNOSTICS v_count = ROW_COUNT;
+      RETURN to_jsonb(v_count > 0);
+
+    WHEN 'clear_students' THEN
+      v_now := (p_payload->>'now')::BIGINT;
+      INSERT INTO image_deletion_queue (object_key, queued_at)
+      SELECT keys.object_key, v_now
+      FROM (
+        SELECT i.object_key FROM submission_images i
+        UNION
+        SELECT i.thumbnail_key FROM submission_images i WHERE i.thumbnail_key IS NOT NULL
+        UNION
+        SELECT s.object_key FROM submissions s
+      ) keys
+      ON CONFLICT (object_key) DO NOTHING;
+      DELETE FROM students;
+      RETURN 'true'::jsonb;
+
+    WHEN 'discard_referenced_queued_image_keys' THEN
+      DELETE FROM image_deletion_queue q
+      WHERE q.object_key IN (SELECT jsonb_array_elements_text(p_payload->'keys'))
+        AND (
+          EXISTS (SELECT 1 FROM submissions s WHERE s.object_key = q.object_key)
+          OR EXISTS (SELECT 1 FROM submission_images i WHERE i.object_key = q.object_key)
+          OR EXISTS (SELECT 1 FROM submission_images i WHERE i.thumbnail_key = q.object_key)
+        );
+      RETURN COALESCE((
+        SELECT jsonb_agg(q.object_key ORDER BY q.queued_at, q.object_key)
+        FROM image_deletion_queue q
+        WHERE q.object_key IN (SELECT jsonb_array_elements_text(p_payload->'keys'))
+          AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.object_key = q.object_key)
+          AND NOT EXISTS (SELECT 1 FROM submission_images i WHERE i.object_key = q.object_key)
+          AND NOT EXISTS (SELECT 1 FROM submission_images i WHERE i.thumbnail_key = q.object_key)
+      ), '[]'::jsonb);
+
+    WHEN 'delete_archived_assignment' THEN
+      v_assignment_id := (p_payload->>'assignmentId')::BIGINT;
+      SELECT status INTO v_status FROM assignments WHERE id = v_assignment_id FOR UPDATE;
+      IF NOT FOUND THEN RETURN to_jsonb('NOT_FOUND'::TEXT); END IF;
+      IF v_status <> 'archived' THEN RETURN to_jsonb('INVALID_STATE'::TEXT); END IF;
+      v_now := (p_payload->>'now')::BIGINT;
+      INSERT INTO image_deletion_queue (object_key, queued_at)
+      SELECT keys.object_key, v_now
+      FROM (
+        SELECT i.object_key
+        FROM submission_images i JOIN submissions s ON s.id = i.submission_id
+        WHERE s.assignment_id = v_assignment_id
+        UNION
+        SELECT i.thumbnail_key
+        FROM submission_images i JOIN submissions s ON s.id = i.submission_id
+        WHERE s.assignment_id = v_assignment_id AND i.thumbnail_key IS NOT NULL
+        UNION
+        SELECT s.object_key FROM submissions s WHERE s.assignment_id = v_assignment_id
+      ) keys
+      ON CONFLICT (object_key) DO NOTHING;
+      DELETE FROM assignments WHERE id = v_assignment_id AND status = 'archived';
+      RETURN to_jsonb('DELETED'::TEXT);
+
     WHEN 'list_classes' THEN
       RETURN COALESCE((
         SELECT jsonb_agg(homework_class_json(c.id) ORDER BY c.created_at, c.id)
@@ -461,6 +560,12 @@ BEGIN
         FROM submission_images i
         JOIN submissions s ON s.id = i.submission_id
         WHERE s.assignment_id = v_assignment_id AND s.student_id = v_student_id
+        UNION
+        SELECT i.thumbnail_key AS object_key
+        FROM submission_images i
+        JOIN submissions s ON s.id = i.submission_id
+        WHERE s.assignment_id = v_assignment_id AND s.student_id = v_student_id
+          AND i.thumbnail_key IS NOT NULL
       ) prior;
       INSERT INTO image_deletion_queue (object_key, queued_at)
       SELECT value, v_now FROM jsonb_array_elements_text(v_prior)
@@ -491,13 +596,16 @@ BEGIN
 
       DELETE FROM submission_images WHERE submission_id = v_submission_id;
       INSERT INTO submission_images (
-        submission_id, object_key, content_type, file_size, position, created_at
+        submission_id, object_key, content_type, file_size,
+        thumbnail_key, thumbnail_size, position, created_at
       )
       SELECT
         v_submission_id,
         entry.item->>'objectKey',
         entry.item->>'contentType',
         (entry.item->>'fileSize')::BIGINT,
+        entry.item->>'thumbnailObjectKey',
+        (entry.item->>'thumbnailSize')::BIGINT,
         (entry.ordinality - 1)::INTEGER,
         v_now
       FROM jsonb_array_elements(p_payload->'images')
@@ -735,6 +843,10 @@ BEGIN
     v_result := public.homework_password_operation(p_operation, p_payload);
   ELSIF p_operation IN (
     'list_classes',
+    'delete_student',
+    'clear_students',
+    'discard_referenced_queued_image_keys',
+    'delete_archived_assignment',
     'create_class',
     'rename_class',
     'delete_class',

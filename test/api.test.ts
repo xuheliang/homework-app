@@ -52,7 +52,10 @@ function imageFile(bytes: number[] | string, contentType = "image/png"): File {
 
 function uploadImages(images: File[]): FormData {
   const form = new FormData();
-  for (const image of images) form.append("images", image);
+  for (const image of images) {
+    form.append("images", image);
+    form.append("thumbnails", imageFile("thumbnail", "image/jpeg"));
+  }
   return form;
 }
 
@@ -725,7 +728,7 @@ describe("worker", () => {
       body: uploadImages([1, 2, 3, 4, 5].map((value) => imageFile([value]))),
     });
     expect(uploaded.status).toBe(201);
-    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(5);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(10);
     expect((await transitionAssignment(adminCookie, assignment.id, "archive")).status).toBe(200);
 
     const deleted = await api(`/api/admin/assignments/${assignment.id}`, {
@@ -798,7 +801,7 @@ describe("worker", () => {
         body: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
       });
       expect(deleted.status).toBe(204);
-      expect(await queuedImageKeys(env.DB)).toHaveLength(2);
+      expect(await queuedImageKeys(env.DB)).toHaveLength(4);
       expect(await env.DB.prepare(
         "SELECT attempts, last_error FROM image_deletion_queue ORDER BY object_key LIMIT 1",
       ).first()).toEqual({ attempts: 1, last_error: "KV_DELETE_FAILED" });
@@ -1031,6 +1034,7 @@ describe("worker", () => {
     const cookie = await loginStudent("zhangsan");
     const form = new FormData();
     form.append("images", imageFile([137, 80, 78, 71]));
+    form.append("thumbnails", imageFile("thumbnail", "image/jpeg"));
 
     const response = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",
@@ -1043,7 +1047,7 @@ describe("worker", () => {
         version: number;
         isLate: boolean;
         imageUrl: string;
-        images: Array<{ id: number; position: number; url: string }>;
+        images: Array<{ id: number; position: number; url: string; thumbnailUrl: string }>;
       };
     }>();
 
@@ -1051,9 +1055,39 @@ describe("worker", () => {
     expect(body.submission).toMatchObject({ version: 1, isLate: true });
     expect(body.submission.imageUrl).toBe(`/api/submissions/${body.submission.id}/image`);
     expect(body.submission.images).toEqual([
-      { id: expect.any(Number), position: 0, url: expect.stringMatching(/^\/api\/submission-images\/\d+$/) },
+      {
+        id: expect.any(Number),
+        position: 0,
+        url: expect.stringMatching(/^\/api\/submission-images\/\d+$/),
+        thumbnailUrl: expect.stringMatching(/^\/api\/submission-images\/\d+\/thumbnail$/),
+      },
     ]);
-    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(1);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(2);
+    expect(await env.DB.prepare(
+      "SELECT thumbnail_key, thumbnail_size FROM submission_images WHERE submission_id = ?",
+    ).bind(body.submission.id).first()).toMatchObject({
+      thumbnail_key: expect.stringContaining(".thumb.jpg"),
+      thumbnail_size: 9,
+    });
+  });
+
+  it("requires exactly one JPEG thumbnail for every submitted image", async () => {
+    const adminCookie = await loginAdmin();
+    const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
+    const assignment = await createAssignment(adminCookie, [student.id]);
+    const cookie = await loginStudent(student.loginName);
+    const missing = new FormData();
+    missing.append("images", imageFile("image"));
+
+    const response = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST",
+      headers: { cookie },
+      body: missing,
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("缩略图") });
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(0);
   });
 
   it("rejects non-images, empty or oversized images, and non-target students", async () => {
@@ -1067,6 +1101,7 @@ describe("worker", () => {
 
     const textForm = new FormData();
     textForm.append("images", imageFile("hello", "text/plain"));
+    textForm.append("thumbnails", imageFile("thumbnail", "image/jpeg"));
     const wrongType = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",
       headers: { cookie: targetCookie },
@@ -1076,6 +1111,7 @@ describe("worker", () => {
 
     const emptyForm = new FormData();
     emptyForm.append("images", imageFile([]));
+    emptyForm.append("thumbnails", imageFile("thumbnail", "image/jpeg"));
     const empty = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",
       headers: { cookie: targetCookie },
@@ -1088,6 +1124,7 @@ describe("worker", () => {
       "images",
       new File([new Uint8Array(8 * 1024 * 1024 + 1)], "large.png", { type: "image/png" }),
     );
+    largeForm.set("thumbnails", imageFile("thumbnail", "image/jpeg"));
     const tooLarge = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",
       headers: { cookie: targetCookie },
@@ -1124,7 +1161,7 @@ describe("worker", () => {
     expect(body.submission.images.map((image) => image.position)).toEqual(
       Array.from({ length: 12 }, (_, index) => index),
     );
-    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(12);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(24);
   });
 
   it("rejects an image group larger than twenty-four MiB", async () => {
@@ -1191,7 +1228,7 @@ describe("worker", () => {
     expect(secondBody.submission.id).toBe(firstBody.submission.id);
     expect(secondBody.submission.version).toBe(2);
     expect(await env.SUBMISSIONS.get(firstKey)).toBeNull();
-    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(3);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(6);
   });
 
   it("serves submission images only to the owner or administrator", async () => {
@@ -1204,6 +1241,7 @@ describe("worker", () => {
     const otherCookie = await loginStudent(other.loginName);
     const form = new FormData();
     form.append("images", imageFile("private-image", "image/webp"));
+    form.append("thumbnails", imageFile("thumbnail", "image/jpeg"));
     const upload = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",
       headers: { cookie: ownerCookie },

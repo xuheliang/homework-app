@@ -129,6 +129,7 @@ function publicImages(images: Array<{ id: number; position: number }>) {
     id: image.id,
     position: image.position,
     url: `/api/submission-images/${image.id}`,
+    thumbnailUrl: `/api/submission-images/${image.id}/thumbnail`,
   }));
 }
 
@@ -774,6 +775,7 @@ const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGE_COUNT = 12;
 const MAX_REQUEST_IMAGE_BYTES = 24 * 1024 * 1024;
+const MAX_THUMBNAIL_BYTES = 200 * 1024;
 
 function imageExtension(contentType: string): string {
   return {
@@ -816,10 +818,18 @@ async function submitImage(
   }
   const answers = validateAnswers(assignment.questions, rawAnswers);
   const files = form.getAll("images");
+  const thumbnailFields = form.getAll("thumbnails");
   if (files.length === 0 || files.length > MAX_IMAGE_COUNT || files.some((file) => !(file instanceof File))) {
     throw new ApiError(400, `请选择 1 至 ${MAX_IMAGE_COUNT} 张作业截图`);
   }
   const images = files as File[];
+  if (
+    thumbnailFields.length !== images.length
+    || thumbnailFields.some((file) => !(file instanceof File))
+  ) {
+    throw new ApiError(400, "每张图片都需要一张缩略图");
+  }
+  const thumbnails = thumbnailFields as File[];
   for (const image of images) {
     if (!IMAGE_TYPES.has(image.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP 或 GIF 图片");
     if (image.size === 0) throw new ApiError(400, "图片不能为空");
@@ -828,17 +838,30 @@ async function submitImage(
   if (images.reduce((total, image) => total + image.size, 0) > MAX_REQUEST_IMAGE_BYTES) {
     throw new ApiError(413, "图片总大小不能超过 24 MiB");
   }
-  const newImages = await Promise.all(images.map(async (image) => ({
-    objectKey: `submissions/${assignmentId}/${session.studentId}/${crypto.randomUUID()}.${imageExtension(image.type)}`,
-    contentType: image.type,
-    fileSize: image.size,
-    value: await image.arrayBuffer(),
-  })));
+  for (const thumbnail of thumbnails) {
+    if (thumbnail.type !== "image/jpeg") throw new ApiError(415, "缩略图必须为 JPEG 格式");
+    if (thumbnail.size === 0) throw new ApiError(400, "缩略图不能为空");
+    if (thumbnail.size > MAX_THUMBNAIL_BYTES) throw new ApiError(413, "缩略图不能超过 200 KiB");
+  }
+  const newImages = await Promise.all(images.map(async (image, index) => {
+    const objectId = crypto.randomUUID();
+    const thumbnail = thumbnails[index];
+    return {
+      objectKey: `submissions/${assignmentId}/${session.studentId}/${objectId}.${imageExtension(image.type)}`,
+      contentType: image.type,
+      fileSize: image.size,
+      value: await image.arrayBuffer(),
+      thumbnailObjectKey: `submissions/${assignmentId}/${session.studentId}/${objectId}.thumb.jpg`,
+      thumbnailSize: thumbnail.size,
+      thumbnailValue: await thumbnail.arrayBuffer(),
+    };
+  }));
+  const uploadedObjects = newImages.flatMap((image) => [
+    { key: image.objectKey, value: image.value },
+    { key: image.thumbnailObjectKey, value: image.thumbnailValue },
+  ]);
   try {
-    await putImagesWithRollback(env.SUBMISSIONS, newImages.map((image) => ({
-      key: image.objectKey,
-      value: image.value,
-    })));
+    await putImagesWithRollback(env.SUBMISSIONS, uploadedObjects);
   } catch (error) {
     await queueFailedFreshImageCleanup(env, error);
     throw error;
@@ -849,7 +872,7 @@ async function submitImage(
   try {
     submission = await runWithImageCleanupOnError(
       env.SUBMISSIONS,
-      newImages.map((image) => image.objectKey),
+      uploadedObjects.map((image) => image.key),
       () => saveSubmissionWithImages(env.DB, {
         assignmentId,
         studentId: session.studentId!,
@@ -927,6 +950,33 @@ async function readSubmissionImageByMetadataId(
       "content-type": image.contentType,
       "content-length": String(image.fileSize),
       "cache-control": "private, no-store",
+      "content-disposition": "inline",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function readSubmissionThumbnailByMetadataId(
+  request: Request,
+  env: Env,
+  imageIdText: string,
+): Promise<Response> {
+  const session = requireSession(await getSession(request, env));
+  const image = await submissionImageById(env.DB, Number(imageIdText));
+  if (!image) throw new ApiError(404, "作业缩略图不存在");
+  if (session.role !== "admin" && session.studentId !== image.studentId) {
+    throw new ApiError(403, "没有访问权限");
+  }
+  if (!image.thumbnailObjectKey || !image.thumbnailSize) {
+    throw new ApiError(404, "作业缩略图暂时不可用");
+  }
+  const value = await getImage(env.SUBMISSIONS, image.thumbnailObjectKey);
+  if (!value) throw new ApiError(404, "作业缩略图暂时不可用");
+  return new Response(value, {
+    headers: {
+      "content-type": "image/jpeg",
+      "content-length": String(image.thumbnailSize),
+      "cache-control": "private, max-age=300",
       "content-disposition": "inline",
       "x-content-type-options": "nosniff",
     },
@@ -1073,6 +1123,12 @@ export async function handleRequest(
       const submissionImageMetadataMatch = url.pathname.match(/^\/api\/submission-images\/(\d+)$/);
       if (request.method === "GET" && submissionImageMetadataMatch) {
         return await readSubmissionImageByMetadataId(request, env, submissionImageMetadataMatch[1]);
+      }
+      const submissionThumbnailMatch = url.pathname.match(
+        /^\/api\/submission-images\/(\d+)\/thumbnail$/,
+      );
+      if (request.method === "GET" && submissionThumbnailMatch) {
+        return await readSubmissionThumbnailByMetadataId(request, env, submissionThumbnailMatch[1]);
       }
       if (url.pathname.startsWith("/api/")) {
         throw new ApiError(404, "接口不存在");

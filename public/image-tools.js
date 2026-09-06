@@ -2,6 +2,8 @@ export const MAX_IMAGE_COUNT = 12;
 export const TARGET_IMAGE_BYTES = 800 * 1024;
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024;
+export const TARGET_THUMBNAIL_BYTES = 80 * 1024;
+export const MAX_THUMBNAIL_BYTES = 200 * 1024;
 export const SUPPORTED_IMAGE_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -175,12 +177,15 @@ function compressionFailure() {
 export async function compressImage(file, options = {}, adapters = browserAdapters) {
   const targetBytes = options.targetBytes ?? TARGET_IMAGE_BYTES;
   const maxDimension = options.maxDimension ?? 2000;
+  const maxOutputBytes = options.maxOutputBytes ?? MAX_IMAGE_BYTES;
+  const forceEncode = options.forceEncode ?? false;
+  const preserveAnimation = options.preserveAnimation ?? true;
   const originalSize = file?.size;
   const originalIsSafe = Number.isFinite(originalSize) && originalSize > 0 && originalSize <= MAX_IMAGE_BYTES;
 
-  if (originalIsSafe && originalSize <= targetBytes) return file;
+  if (!forceEncode && originalIsSafe && originalSize <= targetBytes) return file;
 
-  if (await isAnimatedImage(file)) {
+  if (preserveAnimation && await isAnimatedImage(file)) {
     if (originalIsSafe) return file;
     throw compressionFailure();
   }
@@ -197,8 +202,8 @@ export async function compressImage(file, options = {}, adapters = browserAdapte
     let bestCandidate = null;
     for (const quality of COMPRESSION_QUALITIES) {
       const encoded = await adapters.encode(decoded, dimensions, quality);
-      if (!hasUsableSize(encoded) || encoded.size > MAX_IMAGE_BYTES) continue;
-      if (encoded.size >= originalSize) continue;
+      if (!hasUsableSize(encoded) || encoded.size > maxOutputBytes) continue;
+      if (!forceEncode && encoded.size >= originalSize) continue;
 
       if (!bestCandidate || encoded.size < bestCandidate.size) bestCandidate = encoded;
       if (encoded.size <= targetBytes) break;
@@ -209,12 +214,33 @@ export async function compressImage(file, options = {}, adapters = browserAdapte
       return createFile(bestCandidate, jpegName(file));
     }
   } catch {
+    if (forceEncode) throw compressionFailure();
     if (originalIsSafe) return file;
     throw compressionFailure();
   } finally {
     decoded?.close?.();
   }
 
+  if (forceEncode) throw compressionFailure();
   if (originalIsSafe) return file;
   throw compressionFailure();
+}
+
+export async function createImageAssets(file, options = {}, adapters = browserAdapters) {
+  const image = await compressImage(file, {
+    targetBytes: options.imageTargetBytes ?? TARGET_IMAGE_BYTES,
+    maxDimension: options.imageMaxDimension ?? 2000,
+  }, adapters);
+  const thumbnail = await compressImage(file, {
+    targetBytes: options.thumbnailTargetBytes ?? TARGET_THUMBNAIL_BYTES,
+    maxDimension: options.thumbnailMaxDimension ?? 480,
+    maxOutputBytes: MAX_THUMBNAIL_BYTES,
+    forceEncode: true,
+    preserveAnimation: false,
+  }, adapters);
+
+  if (thumbnail.size > MAX_THUMBNAIL_BYTES) {
+    throw new Error("缩略图生成失败，请更换图片");
+  }
+  return { image, thumbnail };
 }

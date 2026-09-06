@@ -22,6 +22,7 @@ function submissionForm(answers: unknown, imageCount = 1): FormData {
   const form = new FormData();
   for (let index = 0; index < imageCount; index += 1) {
     form.append("images", new File([`image-${index}`], `${index}.png`, { type: "image/png" }));
+    form.append("thumbnails", new File([`thumb-${index}`], `${index}.jpg`, { type: "image/jpeg" }));
   }
   if (answers !== undefined) form.set("answers", JSON.stringify(answers));
   return form;

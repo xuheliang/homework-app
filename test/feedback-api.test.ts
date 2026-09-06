@@ -21,6 +21,7 @@ async function login(name: string, password: string): Promise<string> {
 function submissionForm(questionId: number, answer: string): FormData {
   const form = new FormData();
   form.set("images", new File(["image"], "work.png", { type: "image/png" }));
+  form.set("thumbnails", new File(["thumbnail"], "work.jpg", { type: "image/jpeg" }));
   form.set("answers", JSON.stringify([{ questionId, answer }]));
   return form;
 }

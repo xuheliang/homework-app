@@ -1,5 +1,5 @@
 import {
-  compressImage,
+  createImageAssets,
   formatBytes,
   validateImageFiles,
   validateImageTotalSize,
@@ -449,7 +449,7 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
             <input id="image-${assignment.id}" name="images" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple required />
             <button class="button button-primary" type="submit">${assignment.submission ? "整体重新提交" : "提交作业"}</button>
           </div>
-          <p class="upload-progress" aria-live="polite">请选择 1–5 张图片，系统会自动压缩后上传。</p>
+          <p class="upload-progress" aria-live="polite">请选择 1–12 张图片，系统会自动压缩并生成缩略图。</p>
           <div class="upload-preview-grid" aria-live="polite" aria-label="待提交图片预览"></div>
           <p class="form-hint">支持 JPG、PNG、WebP、GIF；每张不超过 8 MiB。图片会按选择顺序上传。</p>
         </form>
@@ -472,7 +472,7 @@ function renderSubmissionGallery(submission) {
       <div class="image-gallery">
         ${images.map((image, index) => `
           <a href="${escapeHtml(image.url)}" target="_blank" rel="noopener" class="gallery-image-link">
-            <img src="${escapeHtml(image.url)}" alt="已提交作业第 ${index + 1} 张图片" />
+            <img src="${escapeHtml(image.thumbnailUrl || image.url)}" alt="已提交作业第 ${index + 1} 张图片" loading="lazy" />
             <span>第 ${index + 1} 张 ↗</span>
           </a>
         `).join("")}
@@ -517,8 +517,9 @@ function setUploadProgress(form, message) {
   if (progress) progress.textContent = message;
 }
 
-function renderPreparedPreviews(form, files) {
+function renderPreparedPreviews(form, assets) {
   const previewGrid = $(".upload-preview-grid", form);
+  const files = assets.map((asset) => asset.image);
   const urls = files.map((file) => URL.createObjectURL(file));
   previewUrls.set(form, urls);
   previewGrid.innerHTML = files.map((file, index) => `
@@ -547,15 +548,15 @@ async function handleImageSelection(form) {
 
   setUploadProgress(form, "正在处理图片…");
   try {
-    const compressed = [];
+    const assets = [];
     for (const file of files) {
-      compressed.push(await compressImage(file));
+      assets.push(await createImageAssets(file));
     }
-    validateImageTotalSize(compressed);
+    validateImageTotalSize(assets.map((asset) => asset.image));
     if (selectionVersions.get(form) !== version) return;
-    preparedImages.set(form, compressed);
-    renderPreparedPreviews(form, compressed);
-    setUploadProgress(form, `已准备 ${compressed.length} 张图片`);
+    preparedImages.set(form, assets);
+    renderPreparedPreviews(form, assets);
+    setUploadProgress(form, `已准备 ${assets.length} 张图片`);
   } catch (error) {
     if (selectionVersions.get(form) !== version) return;
     cleanupSubmissionForm(form);
@@ -570,17 +571,20 @@ async function submitHomework(event) {
   const button = $("button[type=submit]", form);
   if (!submissionLock.acquire(form)) return;
   const authEpoch = authGeneration.current();
-  const files = preparedImages.get(form);
-  if (!files || files.length < 1 || files.length > 5) {
+  const assets = preparedImages.get(form);
+  if (!assets || assets.length < 1 || assets.length > 12) {
     submissionLock.release(form);
-    return toast("请先准备 1 至 5 张图片", true);
+    return toast("请先准备 1 至 12 张图片", true);
   }
   if (form.dataset.hasSubmission === "true" && !confirm("本次图片会整体替换上一次提交，确定继续吗？")) {
     submissionLock.release(form);
     return;
   }
   const data = new FormData();
-  for (const file of files) data.append("images", file);
+  for (const asset of assets) {
+    data.append("images", asset.image);
+    data.append("thumbnails", asset.thumbnail);
+  }
   setSubmissionLocked(form, true);
   setUploadProgress(form, "正在上传…");
   try {
@@ -676,9 +680,10 @@ function renderStatusGallery(student) {
       <div class="status-image-grid">
         ${images.map((image, index) => {
           const url = escapeHtml(safeImageUrl(image.url));
+          const thumbnailUrl = escapeHtml(safeImageUrl(image.thumbnailUrl || image.url));
           const position = index + 1;
           return `<a href="${url}" target="_blank" rel="noopener" class="status-image-link">
-            <img src="${url}" alt="${escapeHtml(student.name)} 的第 ${position} 张提交图片" />
+            <img src="${thumbnailUrl}" alt="${escapeHtml(student.name)} 的第 ${position} 张提交图片" loading="lazy" />
             <span>第 ${position} 张</span>
           </a>`;
         }).join("")}

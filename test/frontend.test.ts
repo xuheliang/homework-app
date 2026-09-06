@@ -39,7 +39,7 @@ describe("submission form handling", () => {
   it("loads the student app as a browser module", () => {
     expect(indexSource).toContain('<script type="module" src="/app.js"></script>');
     expect(appSource).toContain('from "./image-tools.js"');
-    expect(appSource).toMatch(/import\s*\{[^}]*compressImage[^}]*formatBytes[^}]*validateImageFiles[^}]*\}/);
+    expect(appSource).toMatch(/import\s*\{[^}]*createImageAssets[^}]*formatBytes[^}]*validateImageFiles[^}]*\}/);
   });
 
   it("renders an accessible multi-image upload form", () => {
@@ -50,12 +50,13 @@ describe("submission form handling", () => {
     expect(appSource).toContain("upload-preview-grid");
   });
 
-  it("prepares files outside global JSON state and posts each image field", () => {
+  it("prepares files outside global JSON state and posts paired image fields", () => {
     expect(appSource).toContain("const preparedImages = new WeakMap()");
     expect(appSource).toContain("const previewUrls = new WeakMap()");
-    expect(appSource).toContain('data.append("images", file);');
+    expect(appSource).toContain('data.append("images", asset.image);');
+    expect(appSource).toContain('data.append("thumbnails", asset.thumbnail);');
     expect(appSource).toContain("validateImageFiles");
-    expect(appSource).toContain("compressImage");
+    expect(appSource).toContain("createImageAssets");
   });
 
   it("guards stale selections and revokes preview object URLs", () => {

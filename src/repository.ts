@@ -620,6 +620,13 @@ async function queueImagesAndDeleteStudents(
        JOIN submissions s ON s.id = i.submission_id
        ${filter}`,
   ).bind(now, ...(studentId === undefined ? [] : [studentId]));
+  const queueThumbnails = db.prepare(
+    `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+     SELECT i.thumbnail_key, ?
+       FROM submission_images i
+       JOIN submissions s ON s.id = i.submission_id
+       ${filter} ${filter ? "AND" : "WHERE"} i.thumbnail_key IS NOT NULL`,
+  ).bind(now, ...(studentId === undefined ? [] : [studentId]));
   // Keep compatibility with rows written by older workers where the legacy key
   // may no longer match position zero in submission_images.
   const queueLegacyKeys = db.prepare(
@@ -629,8 +636,8 @@ async function queueImagesAndDeleteStudents(
   const deleteStudents = studentId === undefined
     ? db.prepare("DELETE FROM students")
     : db.prepare("DELETE FROM students WHERE id = ?").bind(studentId);
-  const results = await db.batch([queueImages, queueLegacyKeys, deleteStudents]);
-  return results[2].meta.changes ?? 0;
+  const results = await db.batch([queueImages, queueThumbnails, queueLegacyKeys, deleteStudents]);
+  return results[3].meta.changes ?? 0;
 }
 
 export async function deleteStudent(db: HomeworkDatabase, studentId: number): Promise<boolean> {
@@ -669,6 +676,7 @@ export async function discardReferencedQueuedImageKeys(
   const referenced = `(
     EXISTS (SELECT 1 FROM submissions s WHERE s.object_key = image_deletion_queue.object_key)
     OR EXISTS (SELECT 1 FROM submission_images i WHERE i.object_key = image_deletion_queue.object_key)
+    OR EXISTS (SELECT 1 FROM submission_images i WHERE i.thumbnail_key = image_deletion_queue.object_key)
   )`;
   const [_, unreferenced] = await db.batch<{ object_key: string }>([
     db.prepare(
@@ -680,6 +688,7 @@ export async function discardReferencedQueuedImageKeys(
         WHERE q.object_key IN (${placeholders})
           AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.object_key = q.object_key)
           AND NOT EXISTS (SELECT 1 FROM submission_images i WHERE i.object_key = q.object_key)
+          AND NOT EXISTS (SELECT 1 FROM submission_images i WHERE i.thumbnail_key = q.object_key)
         ORDER BY q.queued_at, q.object_key`,
     ).bind(...keys),
   ]);
@@ -1191,7 +1200,7 @@ export async function deleteArchivedAssignment(
     });
   }
   const now = Date.now();
-  const [, , deleted] = await db.batch([
+  const [, , , deleted] = await db.batch([
     db.prepare(
       `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
        SELECT i.object_key, ?
@@ -1199,6 +1208,14 @@ export async function deleteArchivedAssignment(
          JOIN submissions s ON s.id = i.submission_id
          JOIN assignments a ON a.id = s.assignment_id
         WHERE a.id = ? AND a.status = 'archived'`,
+    ).bind(now, assignmentId),
+    db.prepare(
+      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+       SELECT i.thumbnail_key, ?
+         FROM submission_images i
+         JOIN submissions s ON s.id = i.submission_id
+         JOIN assignments a ON a.id = s.assignment_id
+        WHERE a.id = ? AND a.status = 'archived' AND i.thumbnail_key IS NOT NULL`,
     ).bind(now, assignmentId),
     // A pre-multi-image worker can leave this legacy key different from image
     // metadata. Queue it too so deletion cannot leak that object.
@@ -1264,6 +1281,8 @@ export interface SubmissionImageView {
   objectKey: string;
   contentType: string;
   fileSize: number;
+  thumbnailObjectKey: string | null;
+  thumbnailSize: number | null;
   position: number;
   createdAt: number;
 }
@@ -1286,6 +1305,8 @@ interface SubmissionImageRow {
   object_key: string;
   content_type: string;
   file_size: number;
+  thumbnail_key: string | null;
+  thumbnail_size: number | null;
   position: number;
   created_at: number;
 }
@@ -1296,6 +1317,8 @@ interface SubmissionImageJoinRow {
   object_key: string | null;
   content_type: string | null;
   file_size: number | null;
+  thumbnail_key: string | null;
+  thumbnail_size: number | null;
   position: number | null;
   created_at: number | null;
   legacy_object_key: string;
@@ -1442,6 +1465,8 @@ function submissionImageView(row: SubmissionImageRow): SubmissionImageView {
     objectKey: row.object_key,
     contentType: row.content_type,
     fileSize: row.file_size,
+    thumbnailObjectKey: row.thumbnail_key,
+    thumbnailSize: row.thumbnail_size,
     position: row.position,
     createdAt: row.created_at,
   };
@@ -1545,7 +1570,8 @@ async function loadSubmissionImages(
   if (submissionIds.length === 0) return images;
   const placeholders = submissionIds.map(() => "?").join(",");
   const result = await db.prepare(
-    `SELECT i.id, s.id AS submission_id, i.object_key, i.content_type, i.file_size, i.position, i.created_at,
+    `SELECT i.id, s.id AS submission_id, i.object_key, i.content_type, i.file_size,
+            i.thumbnail_key, i.thumbnail_size, i.position, i.created_at,
             s.object_key AS legacy_object_key, s.content_type AS legacy_content_type,
             s.file_size AS legacy_file_size, s.submitted_at AS legacy_submitted_at,
             s.version AS legacy_version
@@ -1762,7 +1788,13 @@ export async function saveSubmissionWithImages(
   values: {
     assignmentId: number;
     studentId: number;
-    images: Array<{ objectKey: string; contentType: string; fileSize: number }>;
+    images: Array<{
+      objectKey: string;
+      contentType: string;
+      fileSize: number;
+      thumbnailObjectKey?: string;
+      thumbnailSize?: number;
+    }>;
     answers?: Array<{ questionId: number; answer: string }>;
     submittedAt: number;
   },
@@ -1780,8 +1812,14 @@ export async function saveSubmissionWithImages(
      UNION
      SELECT i.object_key FROM submission_images i
      JOIN submissions s ON s.id = i.submission_id
-     WHERE s.assignment_id = ? AND s.student_id = ?`,
+     WHERE s.assignment_id = ? AND s.student_id = ?
+     UNION
+     SELECT i.thumbnail_key AS object_key FROM submission_images i
+     JOIN submissions s ON s.id = i.submission_id
+     WHERE s.assignment_id = ? AND s.student_id = ? AND i.thumbnail_key IS NOT NULL`,
   ).bind(
+    values.assignmentId,
+    values.studentId,
     values.assignmentId,
     values.studentId,
     values.assignmentId,
@@ -1847,21 +1885,37 @@ export async function saveSubmissionWithImages(
       values.assignmentId,
       values.studentId,
     ),
+    db.prepare(
+      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+       SELECT i.thumbnail_key, ? FROM submission_images i
+       JOIN submissions s ON s.id = i.submission_id
+       WHERE s.assignment_id = ? AND s.student_id = ?
+         AND i.thumbnail_key IS NOT NULL AND ${eligible}`,
+    ).bind(
+      values.submittedAt,
+      values.assignmentId,
+      values.studentId,
+      values.assignmentId,
+      values.studentId,
+    ),
     submission,
     db.prepare(`DELETE FROM submission_images
                  WHERE submission_id = ${submissionId} AND ${eligible}`)
       .bind(values.assignmentId, values.studentId, values.assignmentId, values.studentId),
     ...values.images.map((image, position) => db.prepare(
       `INSERT INTO submission_images
-        (submission_id, object_key, content_type, file_size, position, created_at)
-       SELECT ${submissionId}, ?, ?, ?, ?, ? WHERE ${eligible}
-       RETURNING id, submission_id, object_key, content_type, file_size, position, created_at`,
+        (submission_id, object_key, content_type, file_size, thumbnail_key, thumbnail_size, position, created_at)
+       SELECT ${submissionId}, ?, ?, ?, ?, ?, ?, ? WHERE ${eligible}
+       RETURNING id, submission_id, object_key, content_type, file_size,
+                 thumbnail_key, thumbnail_size, position, created_at`,
     ).bind(
       values.assignmentId,
       values.studentId,
       image.objectKey,
       image.contentType,
       image.fileSize,
+      image.thumbnailObjectKey ?? null,
+      image.thumbnailSize ?? null,
       position,
       values.submittedAt,
       values.assignmentId,
@@ -1884,9 +1938,9 @@ export async function saveSubmissionWithImages(
     )),
   ];
   const results = await db.batch<SubmissionRow | SubmissionImageRow>(statements);
-  const row = results[2].results[0] as SubmissionRow | undefined;
+  const row = results[3].results[0] as SubmissionRow | undefined;
   if (!row) throw new SubmissionNotEligibleError();
-  const imageResults = results.slice(4, 4 + values.images.length)
+  const imageResults = results.slice(5, 5 + values.images.length)
     .map((result) => result.results[0] as SubmissionImageRow);
   const feedback = await loadSubmissionFeedback(db, [{ id: row.id, version: row.version }]);
   return {
@@ -1938,7 +1992,8 @@ export async function submissionImageById(
     );
   }
   const statement = db.prepare(
-    `SELECT i.id, i.submission_id, i.object_key, i.content_type, i.file_size, i.position, i.created_at,
+    `SELECT i.id, i.submission_id, i.object_key, i.content_type, i.file_size,
+            i.thumbnail_key, i.thumbnail_size, i.position, i.created_at,
             s.student_id
        FROM submission_images i
        JOIN submissions s ON s.id = i.submission_id

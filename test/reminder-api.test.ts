@@ -82,6 +82,7 @@ describe("student reminder inbox", () => {
 
     const form = new FormData();
     form.set("images", new File(["image"], "work.png", { type: "image/png" }));
+    form.set("thumbnails", new File(["thumbnail"], "work.jpg", { type: "image/jpeg" }));
     const submitted = await api(`/api/assignments/${assignmentId}/submission`, {
       method: "POST", headers: { cookie: studentCookie }, body: form,
     });

@@ -3,9 +3,11 @@ import {
   MAX_IMAGE_BYTES,
   MAX_IMAGE_COUNT,
   MAX_TOTAL_IMAGE_BYTES,
+  MAX_THUMBNAIL_BYTES,
   TARGET_IMAGE_BYTES,
   browserAdapters,
   compressImage,
+  createImageAssets,
   formatBytes,
   isAnimatedImageBytes,
   scaledDimensions,
@@ -253,5 +255,30 @@ describe("compressImage", () => {
     await expect(compressImage(hugePng, {}, adapters))
       .rejects.toThrow("图片压缩失败，请更换图片");
     expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("createImageAssets", () => {
+  it("creates a 2000px main image and a lightweight 480px thumbnail", async () => {
+    const { adapters, encode } = compressionAdapters([800 * 1024, 80 * 1024]);
+    const result = await createImageAssets(image("work.png", 2 * MiB), {}, adapters);
+
+    expect(result.image).toMatchObject({ size: 800 * 1024, type: "image/jpeg" });
+    expect(result.thumbnail).toMatchObject({ size: 80 * 1024, type: "image/jpeg" });
+    expect(encode.mock.calls.map((call) => call[1])).toEqual([
+      { width: 2000, height: 1000 },
+      { width: 480, height: 240 },
+    ]);
+    expect(result.thumbnail.size).toBeLessThanOrEqual(MAX_THUMBNAIL_BYTES);
+  });
+
+  it("preserves an animated main image but generates a static thumbnail", async () => {
+    const file = image("work.gif", 2 * MiB, "image/gif");
+    const { adapters, decode } = compressionAdapters([80 * 1024]);
+    const result = await createImageAssets(file, {}, adapters);
+
+    expect(result.image).toBe(file);
+    expect(result.thumbnail).toMatchObject({ type: "image/jpeg", size: 80 * 1024 });
+    expect(decode).toHaveBeenCalledOnce();
   });
 });
