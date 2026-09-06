@@ -28,6 +28,8 @@ import {
   runWithImageCleanupOnError,
 } from "./image-store";
 import {
+  answerLength,
+  MAX_FEEDBACK_CHARS,
   MAX_STUDENTS,
   parseClassName,
   parseQuestions,
@@ -66,6 +68,7 @@ import {
   queuedImageKeys,
   queueImageDeletionKeys,
   saveSubmissionWithImages,
+  saveSubmissionFeedback,
   resetStudentPassword,
   resolveAssignmentTargets,
   moveStudentToClass,
@@ -76,6 +79,8 @@ import {
   studentCredentialsById,
   studentCredentialsByLogin,
   SubmissionNotEligibleError,
+  SubmissionFeedbackTargetError,
+  SubmissionVersionConflictError,
   submissionImageById,
   submissionById,
   targetAssignment,
@@ -657,6 +662,63 @@ async function changeAssignmentState(
   return json({ assignment });
 }
 
+async function saveFeedback(
+  request: Request,
+  env: Env,
+  submissionIdText: string,
+): Promise<Response> {
+  requireSameOrigin(request);
+  await requireAdmin(request, env);
+  const submissionId = positiveId(submissionIdText, "提交编号");
+  const body = await readJsonObject(request);
+  const expectedVersion = positiveId(body.expectedVersion, "提交版本");
+  if (typeof body.overallComment !== "string") throw new ApiError(400, "总评格式无效");
+  const overallComment = body.overallComment.trim();
+  if (answerLength(overallComment) > MAX_FEEDBACK_CHARS) {
+    throw new ApiError(400, `批注不能超过 ${MAX_FEEDBACK_CHARS} 个字符`);
+  }
+  const rawComments = body.questionComments ?? [];
+  if (!Array.isArray(rawComments) || rawComments.length > 20) {
+    throw new ApiError(400, "逐题批注格式无效");
+  }
+  const seen = new Set<number>();
+  const questionComments = rawComments.map((value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new ApiError(400, "逐题批注格式无效");
+    }
+    const entry = value as Record<string, unknown>;
+    const questionId = positiveId(entry.questionId, "题目编号");
+    if (seen.has(questionId) || typeof entry.comment !== "string") {
+      throw new ApiError(400, "逐题批注格式无效");
+    }
+    seen.add(questionId);
+    const comment = entry.comment.trim();
+    if (answerLength(comment) > MAX_FEEDBACK_CHARS) {
+      throw new ApiError(400, `批注不能超过 ${MAX_FEEDBACK_CHARS} 个字符`);
+    }
+    return { questionId, comment };
+  });
+  try {
+    const feedback = await saveSubmissionFeedback(env.DB, {
+      submissionId,
+      expectedVersion,
+      overallComment,
+      questionComments,
+      updatedAt: Date.now(),
+    });
+    return json({ feedback });
+  } catch (error) {
+    if (error instanceof SubmissionVersionConflictError) {
+      throw new ApiError(409, "学生已重新提交，请刷新后再批注");
+    }
+    if (error instanceof SubmissionFeedbackTargetError) {
+      if (error.message === "SUBMISSION_NOT_FOUND") throw new ApiError(404, "提交不存在");
+      throw new ApiError(400, "批注题目无效");
+    }
+    throw error;
+  }
+}
+
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGE_COUNT = 12;
@@ -761,6 +823,7 @@ async function submitImage(
         submittedAt: submission.submittedAt,
         isLate: submission.isLate,
         answers: submission.answers,
+        feedback: submission.feedback,
         imageUrl: `/api/submissions/${submission.id}/image`,
         images: publicImages(submission.images),
       },
@@ -933,6 +996,12 @@ export async function handleRequest(
       }
       if (request.method === "DELETE" && assignmentEditMatch) {
         return await removeArchivedAssignment(request, env, assignmentEditMatch[1]);
+      }
+      const submissionFeedbackMatch = url.pathname.match(
+        /^\/api\/admin\/submissions\/(\d+)\/feedback$/,
+      );
+      if (request.method === "PUT" && submissionFeedbackMatch) {
+        return await saveFeedback(request, env, submissionFeedbackMatch[1]);
       }
       const submissionUploadMatch = url.pathname.match(
         /^\/api\/assignments\/(\d+)\/submission$/,

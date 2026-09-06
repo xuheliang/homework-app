@@ -132,6 +132,8 @@ describe("CloudBase classroom workflows migration", () => {
     expect(classroomSql).toMatch(/jsonb_array_length\(p_payload->'images'\) NOT BETWEEN 1 AND 12/i);
     expect(classroomSql).toMatch(/INSERT INTO submission_answers/i);
     expect(classroomSql).toMatch(/'answers', COALESCE/i);
+    expect(classroomSql).toContain("'save_submission_feedback'");
+    expect(classroomSql).toMatch(/'isStale'[\s\S]*s\.version/i);
     expect(classroomSql).toContain("homework_classroom_operation(p_operation, p_payload)");
     expect(classroomSql).toContain("'__homework_rpc_result'");
   });

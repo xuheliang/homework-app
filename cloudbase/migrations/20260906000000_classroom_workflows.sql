@@ -156,7 +156,41 @@ AS $$
       FROM submission_answers a
       JOIN assignment_questions q ON q.id = a.question_id
       WHERE a.submission_id = s.id
-    ), '[]'::jsonb)
+    ), '[]'::jsonb),
+    'feedback', CASE WHEN
+      EXISTS (SELECT 1 FROM submission_feedback f WHERE f.submission_id = s.id)
+      OR EXISTS (SELECT 1 FROM submission_answer_feedback f WHERE f.submission_id = s.id)
+    THEN jsonb_build_object(
+      'overallComment', COALESCE((
+        SELECT f.comment FROM submission_feedback f WHERE f.submission_id = s.id
+      ), ''),
+      'questionComments', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'questionId', f.question_id,
+          'comment', f.comment,
+          'reviewedVersion', f.reviewed_version,
+          'updatedAt', f.updated_at
+        ) ORDER BY q.position)
+        FROM submission_answer_feedback f
+        JOIN assignment_questions q ON q.id = f.question_id
+        WHERE f.submission_id = s.id
+      ), '[]'::jsonb),
+      'reviewedVersion', COALESCE(
+        (SELECT f.reviewed_version FROM submission_feedback f WHERE f.submission_id = s.id),
+        (SELECT f.reviewed_version FROM submission_answer_feedback f
+          WHERE f.submission_id = s.id ORDER BY f.updated_at DESC LIMIT 1)
+      ),
+      'updatedAt', GREATEST(
+        COALESCE((SELECT f.updated_at FROM submission_feedback f WHERE f.submission_id = s.id), 0),
+        COALESCE((SELECT max(f.updated_at) FROM submission_answer_feedback f
+          WHERE f.submission_id = s.id), 0)
+      ),
+      'isStale', COALESCE(
+        (SELECT f.reviewed_version FROM submission_feedback f WHERE f.submission_id = s.id),
+        (SELECT f.reviewed_version FROM submission_answer_feedback f
+          WHERE f.submission_id = s.id ORDER BY f.updated_at DESC LIMIT 1)
+      ) < s.version
+    ) ELSE NULL END
   )
   FROM submissions s
   WHERE s.id = p_submission_id;
@@ -197,6 +231,7 @@ DECLARE
   v_count INTEGER;
   v_submitted INTEGER;
   v_added INTEGER;
+  v_version INTEGER;
   v_assignment_id BIGINT;
   v_class_id BIGINT;
   v_student_id BIGINT;
@@ -478,6 +513,52 @@ BEGIN
       RETURN homework_submission_json(v_submission_id)
         || jsonb_build_object('obsoleteObjectKeys', v_prior);
 
+    WHEN 'save_submission_feedback' THEN
+      v_submission_id := (p_payload->>'submissionId')::BIGINT;
+      SELECT s.assignment_id, s.version INTO v_assignment_id, v_version
+      FROM submissions s
+      WHERE s.id = v_submission_id
+      FOR UPDATE;
+      IF NOT FOUND THEN RETURN to_jsonb('SUBMISSION_NOT_FOUND'::TEXT); END IF;
+      IF v_version <> (p_payload->>'expectedVersion')::INTEGER THEN
+        RETURN to_jsonb('SUBMISSION_VERSION_CONFLICT'::TEXT);
+      END IF;
+      IF jsonb_typeof(COALESCE(p_payload->'questionComments', '[]'::jsonb)) <> 'array'
+         OR EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements(COALESCE(p_payload->'questionComments', '[]'::jsonb)) entry
+           LEFT JOIN assignment_questions q
+             ON q.id = (entry->>'questionId')::BIGINT
+           WHERE q.id IS NULL OR q.assignment_id <> v_assignment_id
+         ) THEN
+        RETURN to_jsonb('INVALID_FEEDBACK_QUESTIONS'::TEXT);
+      END IF;
+
+      DELETE FROM submission_feedback WHERE submission_id = v_submission_id;
+      IF COALESCE(btrim(p_payload->>'overallComment'), '') <> '' THEN
+        INSERT INTO submission_feedback (
+          submission_id, comment, reviewed_version, updated_at
+        ) VALUES (
+          v_submission_id,
+          btrim(p_payload->>'overallComment'),
+          v_version,
+          (p_payload->>'updatedAt')::BIGINT
+        );
+      END IF;
+      DELETE FROM submission_answer_feedback WHERE submission_id = v_submission_id;
+      INSERT INTO submission_answer_feedback (
+        submission_id, question_id, comment, reviewed_version, updated_at
+      )
+      SELECT
+        v_submission_id,
+        (entry->>'questionId')::BIGINT,
+        btrim(entry->>'comment'),
+        v_version,
+        (p_payload->>'updatedAt')::BIGINT
+      FROM jsonb_array_elements(COALESCE(p_payload->'questionComments', '[]'::jsonb)) entry
+      WHERE COALESCE(btrim(entry->>'comment'), '') <> '';
+      RETURN homework_submission_json(v_submission_id)->'feedback';
+
     WHEN 'save_student_import_preview' THEN
       INSERT INTO student_import_previews (
         token_hash, owner_session_hash, class_id, file_sha256,
@@ -603,6 +684,7 @@ BEGIN
     'assignment_status',
     'target_assignment',
     'save_submission_with_images',
+    'save_submission_feedback',
     'save_student_import_preview',
     'student_import_preview',
     'consume_student_import_preview',

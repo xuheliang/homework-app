@@ -678,6 +678,7 @@ export interface AssignmentView {
     version: number;
     images: SubmissionImageView[];
     answers: SubmissionAnswerView[];
+    feedback: SubmissionFeedbackView | null;
   } | null;
 }
 
@@ -686,6 +687,7 @@ function assignmentView(
   imagesBySubmission = new Map<number, SubmissionImageView[]>(),
   questionsByAssignment = new Map<number, AssignmentQuestionView[]>(),
   answersBySubmission = new Map<number, SubmissionAnswerView[]>(),
+  feedbackBySubmission = new Map<number, SubmissionFeedbackView>(),
 ): AssignmentView {
   const total = row.total;
   const submitted = row.submitted;
@@ -713,6 +715,7 @@ function assignmentView(
                 version: row.version!,
                 images: imagesBySubmission.get(row.submission_id) ?? [],
                 answers: answersBySubmission.get(row.submission_id) ?? [],
+                feedback: feedbackBySubmission.get(row.submission_id) ?? null,
               },
         }),
   };
@@ -866,7 +869,13 @@ export async function listStudentAssignments(
     db,
     result.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
   );
-  return result.results.map((row) => assignmentView(row, images, questions, answers));
+  const feedback = await loadSubmissionFeedback(
+    db,
+    result.results.flatMap((row) => row.submission_id == null
+      ? []
+      : [{ id: row.submission_id, version: row.version! }]),
+  );
+  return result.results.map((row) => assignmentView(row, images, questions, answers, feedback));
 }
 
 interface StatusRow {
@@ -924,6 +933,12 @@ export async function assignmentStatus(db: HomeworkDatabase, assignmentId: numbe
     db,
     rows.results.flatMap((row) => row.submission_id == null ? [] : [row.submission_id]),
   );
+  const feedback = await loadSubmissionFeedback(
+    db,
+    rows.results.flatMap((row) => row.submission_id == null
+      ? []
+      : [{ id: row.submission_id, version: row.version! }]),
+  );
   const students = rows.results.map((row) => ({
     id: row.id,
     name: row.display_name,
@@ -940,6 +955,7 @@ export async function assignmentStatus(db: HomeworkDatabase, assignmentId: numbe
             version: row.version!,
             images: images.get(row.submission_id) ?? [],
             answers: answers.get(row.submission_id) ?? [],
+            feedback: feedback.get(row.submission_id) ?? null,
           },
         }),
   }));
@@ -1119,12 +1135,28 @@ export interface SubmissionView {
   isLate: boolean;
   images: SubmissionImageView[];
   answers: SubmissionAnswerView[];
+  feedback: SubmissionFeedbackView | null;
 }
 
 export interface SubmissionAnswerView {
   questionId: number;
   answer: string;
   updatedAt: number;
+}
+
+export interface SubmissionQuestionFeedbackView {
+  questionId: number;
+  comment: string;
+  reviewedVersion: number;
+  updatedAt: number;
+}
+
+export interface SubmissionFeedbackView {
+  overallComment: string;
+  questionComments: SubmissionQuestionFeedbackView[];
+  reviewedVersion: number;
+  updatedAt: number;
+  isStale: boolean;
 }
 
 export interface SubmissionImageView {
@@ -1181,6 +1213,18 @@ interface SubmissionAnswerRow {
   updated_at: number;
 }
 
+interface SubmissionFeedbackRow {
+  submission_id: number;
+  comment: string;
+  reviewed_version: number;
+  updated_at: number;
+}
+
+interface SubmissionQuestionFeedbackRow extends SubmissionFeedbackRow {
+  question_id: number;
+  position: number;
+}
+
 export interface LegacySubmissionImageSnapshot {
   submissionId: number;
   objectKey: string;
@@ -1192,6 +1236,7 @@ function submissionView(
   row: SubmissionRow,
   images: SubmissionImageView[] = [],
   answers: SubmissionAnswerView[] = [],
+  feedback: SubmissionFeedbackView | null = null,
 ): SubmissionView {
   return {
     id: row.id,
@@ -1205,7 +1250,67 @@ function submissionView(
     isLate: row.is_late === 1,
     images,
     answers,
+    feedback,
   };
+}
+
+async function loadSubmissionFeedback(
+  db: D1Database,
+  submissions: Array<{ id: number; version: number }>,
+): Promise<Map<number, SubmissionFeedbackView>> {
+  const versions = new Map(submissions.map((submission) => [submission.id, submission.version]));
+  const ids = [...versions.keys()];
+  const result = new Map<number, SubmissionFeedbackView>();
+  if (ids.length === 0) return result;
+  const placeholders = ids.map(() => "?").join(",");
+  const [overallRows, questionRows] = await db.batch<
+    SubmissionFeedbackRow | SubmissionQuestionFeedbackRow
+  >([
+    db.prepare(
+      `SELECT submission_id, comment, reviewed_version, updated_at
+         FROM submission_feedback WHERE submission_id IN (${placeholders})`,
+    ).bind(...ids),
+    db.prepare(
+      `SELECT f.submission_id, f.question_id, f.comment,
+              f.reviewed_version, f.updated_at, q.position
+         FROM submission_answer_feedback f
+         JOIN assignment_questions q ON q.id = f.question_id
+        WHERE f.submission_id IN (${placeholders})
+        ORDER BY f.submission_id, q.position`,
+    ).bind(...ids),
+  ]);
+  const overall = new Map(
+    (overallRows.results as SubmissionFeedbackRow[]).map((row) => [row.submission_id, row]),
+  );
+  const perQuestion = new Map<number, SubmissionQuestionFeedbackRow[]>();
+  for (const row of questionRows.results as SubmissionQuestionFeedbackRow[]) {
+    const entries = perQuestion.get(row.submission_id) ?? [];
+    entries.push(row);
+    perQuestion.set(row.submission_id, entries);
+  }
+  for (const id of ids) {
+    const overallRow = overall.get(id);
+    const questionEntries = perQuestion.get(id) ?? [];
+    const reviewedVersion = overallRow?.reviewed_version ?? questionEntries[0]?.reviewed_version;
+    if (reviewedVersion === undefined) continue;
+    const updatedAt = Math.max(
+      overallRow?.updated_at ?? 0,
+      ...questionEntries.map((entry) => entry.updated_at),
+    );
+    result.set(id, {
+      overallComment: overallRow?.comment ?? "",
+      questionComments: questionEntries.map((entry) => ({
+        questionId: entry.question_id,
+        comment: entry.comment,
+        reviewedVersion: entry.reviewed_version,
+        updatedAt: entry.updated_at,
+      })),
+      reviewedVersion,
+      updatedAt,
+      isStale: reviewedVersion < (versions.get(id) ?? reviewedVersion),
+    });
+  }
+  return result;
 }
 
 async function loadSubmissionAnswers(
@@ -1432,13 +1537,125 @@ export async function existingSubmission(
   await reconcileLegacySubmissionImages(db, row.id);
   const images = await loadSubmissionImages(db, [row.id]);
   const answers = await loadSubmissionAnswers(db, [row.id]);
-  return submissionView(row, images.get(row.id) ?? [], answers.get(row.id) ?? []);
+  const feedback = await loadSubmissionFeedback(db, [{ id: row.id, version: row.version }]);
+  return submissionView(
+    row,
+    images.get(row.id) ?? [],
+    answers.get(row.id) ?? [],
+    feedback.get(row.id) ?? null,
+  );
 }
 
 export class SubmissionNotEligibleError extends Error {
   constructor() {
     super("SUBMISSION_NOT_ELIGIBLE");
   }
+}
+
+export class SubmissionVersionConflictError extends Error {
+  constructor() {
+    super("SUBMISSION_VERSION_CONFLICT");
+  }
+}
+
+export class SubmissionFeedbackTargetError extends Error {
+  constructor(message: "SUBMISSION_NOT_FOUND" | "INVALID_FEEDBACK_QUESTIONS") {
+    super(message);
+  }
+}
+
+export async function saveSubmissionFeedback(
+  db: HomeworkDatabase,
+  values: {
+    submissionId: number;
+    expectedVersion: number;
+    overallComment: string;
+    questionComments: Array<{ questionId: number; comment: string }>;
+    updatedAt: number;
+  },
+): Promise<SubmissionFeedbackView | null> {
+  if (isCloudBaseDatabase(db)) {
+    const result = await db.call<
+      SubmissionFeedbackView | null | "SUBMISSION_NOT_FOUND" | "SUBMISSION_VERSION_CONFLICT"
+      | "INVALID_FEEDBACK_QUESTIONS"
+    >("save_submission_feedback", { ...values });
+    if (result === "SUBMISSION_VERSION_CONFLICT") throw new SubmissionVersionConflictError();
+    if (result === "SUBMISSION_NOT_FOUND" || result === "INVALID_FEEDBACK_QUESTIONS") {
+      throw new SubmissionFeedbackTargetError(result);
+    }
+    return result;
+  }
+
+  const submission = await db.prepare(
+    "SELECT assignment_id, version FROM submissions WHERE id = ?",
+  ).bind(values.submissionId).first<{ assignment_id: number; version: number }>();
+  if (!submission) throw new SubmissionFeedbackTargetError("SUBMISSION_NOT_FOUND");
+  if (submission.version !== values.expectedVersion) throw new SubmissionVersionConflictError();
+
+  const questionIds = values.questionComments.map((entry) => entry.questionId);
+  if (new Set(questionIds).size !== questionIds.length) {
+    throw new SubmissionFeedbackTargetError("INVALID_FEEDBACK_QUESTIONS");
+  }
+  if (questionIds.length > 0) {
+    const placeholders = questionIds.map(() => "?").join(",");
+    const count = await db.prepare(
+      `SELECT COUNT(*) AS count FROM assignment_questions
+        WHERE assignment_id = ? AND id IN (${placeholders})`,
+    ).bind(submission.assignment_id, ...questionIds).first<number>("count");
+    if (count !== questionIds.length) {
+      throw new SubmissionFeedbackTargetError("INVALID_FEEDBACK_QUESTIONS");
+    }
+  }
+
+  const guard = `EXISTS (
+    SELECT 1 FROM submissions WHERE id = ? AND version = ?
+  )`;
+  const statements: D1PreparedStatement[] = [
+    db.prepare("SELECT version FROM submissions WHERE id = ? AND version = ?")
+      .bind(values.submissionId, values.expectedVersion),
+    db.prepare(`DELETE FROM submission_feedback WHERE submission_id = ? AND ${guard}`)
+      .bind(values.submissionId, values.submissionId, values.expectedVersion),
+  ];
+  if (values.overallComment) {
+    statements.push(db.prepare(
+      `INSERT INTO submission_feedback
+        (submission_id, comment, reviewed_version, updated_at)
+       SELECT ?, ?, ?, ? WHERE ${guard}`,
+    ).bind(
+      values.submissionId,
+      values.overallComment,
+      values.expectedVersion,
+      values.updatedAt,
+      values.submissionId,
+      values.expectedVersion,
+    ));
+  }
+  statements.push(
+    db.prepare(`DELETE FROM submission_answer_feedback WHERE submission_id = ? AND ${guard}`)
+      .bind(values.submissionId, values.submissionId, values.expectedVersion),
+  );
+  for (const entry of values.questionComments.filter((item) => item.comment)) {
+    statements.push(db.prepare(
+      `INSERT INTO submission_answer_feedback
+        (submission_id, question_id, comment, reviewed_version, updated_at)
+       SELECT ?, ?, ?, ?, ? WHERE ${guard}`,
+    ).bind(
+      values.submissionId,
+      entry.questionId,
+      entry.comment,
+      values.expectedVersion,
+      values.updatedAt,
+      values.submissionId,
+      values.expectedVersion,
+    ));
+  }
+  const results = await db.batch<{ version: number }>(statements);
+  if (!results[0].results[0]) throw new SubmissionVersionConflictError();
+  const feedback = await loadSubmissionFeedback(db, [{
+    id: values.submissionId,
+    version: values.expectedVersion,
+  }]);
+  return feedback.get(values.submissionId) ?? null;
 }
 
 export async function saveSubmissionWithImages(
@@ -1572,11 +1789,13 @@ export async function saveSubmissionWithImages(
   if (!row) throw new SubmissionNotEligibleError();
   const imageResults = results.slice(4, 4 + values.images.length)
     .map((result) => result.results[0] as SubmissionImageRow);
+  const feedback = await loadSubmissionFeedback(db, [{ id: row.id, version: row.version }]);
   return {
     ...submissionView(
       row,
       imageResults.map(submissionImageView),
       answers.map((answer) => ({ ...answer, updatedAt: values.submittedAt })),
+      feedback.get(row.id) ?? null,
     ),
     obsoleteObjectKeys: prior.results.map((image) => image.object_key),
   };
@@ -1600,7 +1819,13 @@ export async function submissionById(
   await reconcileLegacySubmissionImages(db, row.id);
   const images = await loadSubmissionImages(db, [row.id]);
   const answers = await loadSubmissionAnswers(db, [row.id]);
-  return submissionView(row, images.get(row.id) ?? [], answers.get(row.id) ?? []);
+  const feedback = await loadSubmissionFeedback(db, [{ id: row.id, version: row.version }]);
+  return submissionView(
+    row,
+    images.get(row.id) ?? [],
+    answers.get(row.id) ?? [],
+    feedback.get(row.id) ?? null,
+  );
 }
 
 export async function submissionImageById(
