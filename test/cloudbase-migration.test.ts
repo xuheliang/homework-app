@@ -155,4 +155,24 @@ describe("CloudBase submission draft migration", () => {
     expect(draftSql).toContain("expires_at");
     expect(draftSql).toContain("ON DELETE CASCADE");
   });
+
+  it("routes every draft lifecycle operation through the secured RPC", () => {
+    expect(draftSql).toMatch(/CREATE OR REPLACE FUNCTION homework_submission_draft_operation/i);
+    for (const operation of [
+      "create_or_resume_submission_draft",
+      "submission_draft_by_id",
+      "add_submission_draft_image",
+      "remove_submission_draft_image",
+      "abandon_submission_draft",
+      "complete_submission_draft",
+      "expire_submission_drafts",
+    ]) {
+      expect(draftSql).toContain(`'${operation}'`);
+    }
+    expect(draftSql).toMatch(/FOR UPDATE/i);
+    expect(draftSql).toMatch(/ON CONFLICT \(draft_id, upload_key\)/i);
+    expect(draftSql).toContain("homework_submission_draft_operation(p_operation, p_payload)");
+    expect(draftSql).toContain("'__homework_rpc_result'");
+    expect(draftSql).toMatch(/REVOKE ALL ON FUNCTION homework_submission_draft_operation\(TEXT, JSONB\)/i);
+  });
 });

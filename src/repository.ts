@@ -2083,6 +2083,405 @@ export async function saveSubmissionWithImages(
   };
 }
 
+export interface SubmissionDraftImageView {
+  id: number;
+  position: number;
+  uploadKey: string;
+  objectKey: string;
+  contentType: string;
+  fileSize: number;
+  thumbnailObjectKey: string;
+  thumbnailSize: number;
+  createdAt: number;
+}
+
+export interface SubmissionDraftView {
+  id: string;
+  studentId: number;
+  assignmentId: number;
+  status: "active" | "completed" | "abandoned";
+  completionKey: string | null;
+  completedSubmissionId: number | null;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+  images: SubmissionDraftImageView[];
+}
+
+interface SubmissionDraftRow {
+  id: string;
+  student_id: number;
+  assignment_id: number;
+  status: "active" | "completed" | "abandoned";
+  completion_key: string | null;
+  completed_submission_id: number | null;
+  created_at: number;
+  updated_at: number;
+  expires_at: number;
+}
+
+interface SubmissionDraftImageRow {
+  id: number;
+  draft_id: string;
+  position: number;
+  upload_key: string;
+  object_key: string;
+  content_type: string;
+  file_size: number;
+  thumbnail_key: string;
+  thumbnail_size: number;
+  created_at: number;
+}
+
+export class SubmissionDraftError extends Error {
+  constructor(public readonly code:
+    | "DRAFT_NOT_FOUND"
+    | "DRAFT_EXPIRED"
+    | "DRAFT_COMPLETION_CONFLICT"
+    | "DRAFT_IMAGES_INVALID") {
+    super(code);
+  }
+}
+
+function submissionDraftImageView(row: SubmissionDraftImageRow): SubmissionDraftImageView {
+  return {
+    id: row.id,
+    position: row.position,
+    uploadKey: row.upload_key,
+    objectKey: row.object_key,
+    contentType: row.content_type,
+    fileSize: row.file_size,
+    thumbnailObjectKey: row.thumbnail_key,
+    thumbnailSize: row.thumbnail_size,
+    createdAt: row.created_at,
+  };
+}
+
+function submissionDraftView(
+  row: SubmissionDraftRow,
+  images: SubmissionDraftImageView[],
+): SubmissionDraftView {
+  return {
+    id: row.id,
+    studentId: row.student_id,
+    assignmentId: row.assignment_id,
+    status: row.status,
+    completionKey: row.completion_key,
+    completedSubmissionId: row.completed_submission_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    expiresAt: row.expires_at,
+    images,
+  };
+}
+
+async function loadSubmissionDraftImages(
+  db: D1Database,
+  draftId: string,
+): Promise<SubmissionDraftImageView[]> {
+  const rows = await db.prepare(
+    `SELECT id, draft_id, position, upload_key, object_key, content_type,
+            file_size, thumbnail_key, thumbnail_size, created_at
+       FROM submission_draft_images
+      WHERE draft_id = ? ORDER BY position, id`,
+  ).bind(draftId).all<SubmissionDraftImageRow>();
+  return rows.results.map(submissionDraftImageView);
+}
+
+export async function submissionDraftById(
+  db: HomeworkDatabase,
+  draftId: string,
+  studentId: number,
+): Promise<SubmissionDraftView | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<SubmissionDraftView | null>("submission_draft_by_id", { draftId, studentId });
+  }
+  const row = await db.prepare(
+    `SELECT id, student_id, assignment_id, status, completion_key,
+            completed_submission_id, created_at, updated_at, expires_at
+       FROM submission_drafts
+      WHERE id = ? AND student_id = ? AND status = 'active'`,
+  ).bind(draftId, studentId).first<SubmissionDraftRow>();
+  if (!row) return null;
+  return submissionDraftView(row, await loadSubmissionDraftImages(db, row.id));
+}
+
+export async function createOrResumeSubmissionDraft(
+  db: HomeworkDatabase,
+  input: {
+    id: string;
+    studentId: number;
+    assignmentId: number;
+    createdAt: number;
+    expiresAt: number;
+  },
+): Promise<SubmissionDraftView> {
+  if (isCloudBaseDatabase(db)) {
+    const result = await db.call<SubmissionDraftView | "SUBMISSION_NOT_ELIGIBLE">(
+      "create_or_resume_submission_draft",
+      input,
+    );
+    if (result === "SUBMISSION_NOT_ELIGIBLE") throw new SubmissionNotEligibleError();
+    return result;
+  }
+  const existing = await db.prepare(
+    `SELECT id, student_id, assignment_id, status, completion_key,
+            completed_submission_id, created_at, updated_at, expires_at
+       FROM submission_drafts
+      WHERE student_id = ? AND assignment_id = ? AND status = 'active'`,
+  ).bind(input.studentId, input.assignmentId).first<SubmissionDraftRow>();
+  if (existing && existing.expires_at > input.createdAt) {
+    return submissionDraftView(existing, await loadSubmissionDraftImages(db, existing.id));
+  }
+  if (existing) await expireSubmissionDrafts(db, input.createdAt, 20);
+  const row = await db.prepare(
+    `INSERT INTO submission_drafts
+      (id, student_id, assignment_id, status, created_at, updated_at, expires_at)
+     SELECT ?, ?, ?, 'active', ?, ?, ?
+      WHERE EXISTS (
+        SELECT 1 FROM assignments a
+        JOIN assignment_targets t ON t.assignment_id = a.id
+        WHERE a.id = ? AND t.student_id = ? AND a.status = 'published'
+      )
+     RETURNING id, student_id, assignment_id, status, completion_key,
+               completed_submission_id, created_at, updated_at, expires_at`,
+  ).bind(
+    input.id,
+    input.studentId,
+    input.assignmentId,
+    input.createdAt,
+    input.createdAt,
+    input.expiresAt,
+    input.assignmentId,
+    input.studentId,
+  ).first<SubmissionDraftRow>();
+  if (!row) throw new SubmissionNotEligibleError();
+  return submissionDraftView(row, []);
+}
+
+export async function addSubmissionDraftImage(
+  db: HomeworkDatabase,
+  input: {
+    draftId: string;
+    studentId: number;
+    uploadKey: string;
+    position: number;
+    objectKey: string;
+    contentType: string;
+    fileSize: number;
+    thumbnailObjectKey: string;
+    thumbnailSize: number;
+    createdAt: number;
+  },
+): Promise<SubmissionDraftImageView> {
+  if (isCloudBaseDatabase(db)) {
+    const result = await db.call<SubmissionDraftImageView | "DRAFT_NOT_FOUND">(
+      "add_submission_draft_image",
+      input,
+    );
+    if (result === "DRAFT_NOT_FOUND") throw new SubmissionDraftError("DRAFT_NOT_FOUND");
+    return result;
+  }
+  const prior = await db.prepare(
+    `SELECT i.id, i.draft_id, i.position, i.upload_key, i.object_key, i.content_type,
+            i.file_size, i.thumbnail_key, i.thumbnail_size, i.created_at
+       FROM submission_draft_images i
+       JOIN submission_drafts d ON d.id = i.draft_id
+      WHERE i.draft_id = ? AND d.student_id = ? AND i.upload_key = ?`,
+  ).bind(input.draftId, input.studentId, input.uploadKey).first<SubmissionDraftImageRow>();
+  if (prior) return submissionDraftImageView(prior);
+  const row = await db.prepare(
+    `INSERT INTO submission_draft_images
+      (draft_id, position, upload_key, object_key, content_type, file_size,
+       thumbnail_key, thumbnail_size, created_at)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE EXISTS (
+        SELECT 1 FROM submission_drafts d
+        WHERE d.id = ? AND d.student_id = ? AND d.status = 'active' AND d.expires_at > ?
+      )
+     RETURNING id, draft_id, position, upload_key, object_key, content_type,
+               file_size, thumbnail_key, thumbnail_size, created_at`,
+  ).bind(
+    input.draftId,
+    input.position,
+    input.uploadKey,
+    input.objectKey,
+    input.contentType,
+    input.fileSize,
+    input.thumbnailObjectKey,
+    input.thumbnailSize,
+    input.createdAt,
+    input.draftId,
+    input.studentId,
+    input.createdAt,
+  ).first<SubmissionDraftImageRow>();
+  if (!row) throw new SubmissionDraftError("DRAFT_NOT_FOUND");
+  await db.prepare("UPDATE submission_drafts SET updated_at = ? WHERE id = ?")
+    .bind(input.createdAt, input.draftId).run();
+  return submissionDraftImageView(row);
+}
+
+export async function removeSubmissionDraftImage(
+  db: HomeworkDatabase,
+  input: { draftId: string; studentId: number; imageId: number; removedAt: number },
+): Promise<string[]> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<string[]>("remove_submission_draft_image", input);
+  }
+  const row = await db.prepare(
+    `SELECT i.object_key, i.thumbnail_key
+       FROM submission_draft_images i
+       JOIN submission_drafts d ON d.id = i.draft_id
+      WHERE i.id = ? AND i.draft_id = ? AND d.student_id = ? AND d.status = 'active'`,
+  ).bind(input.imageId, input.draftId, input.studentId).first<{
+    object_key: string;
+    thumbnail_key: string;
+  }>();
+  if (!row) return [];
+  await db.batch([
+    db.prepare("DELETE FROM submission_draft_images WHERE id = ? AND draft_id = ?")
+      .bind(input.imageId, input.draftId),
+    db.prepare("UPDATE submission_drafts SET updated_at = ? WHERE id = ?")
+      .bind(input.removedAt, input.draftId),
+  ]);
+  return [row.object_key, row.thumbnail_key];
+}
+
+export async function abandonSubmissionDraft(
+  db: HomeworkDatabase,
+  input: { draftId: string; studentId: number; abandonedAt: number },
+): Promise<string[]> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<string[]>("abandon_submission_draft", input);
+  }
+  const images = await db.prepare(
+    `SELECT i.object_key, i.thumbnail_key
+       FROM submission_draft_images i
+       JOIN submission_drafts d ON d.id = i.draft_id
+      WHERE d.id = ? AND d.student_id = ? AND d.status = 'active'
+      ORDER BY i.position`,
+  ).bind(input.draftId, input.studentId).all<{ object_key: string; thumbnail_key: string }>();
+  const keys = images.results.flatMap((image) => [image.object_key, image.thumbnail_key]);
+  const statements: D1PreparedStatement[] = keys.map((key) => db.prepare(
+    `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at) VALUES (?, ?)`,
+  ).bind(key, input.abandonedAt));
+  statements.push(
+    db.prepare(
+      `UPDATE submission_drafts SET status = 'abandoned', updated_at = ?
+        WHERE id = ? AND student_id = ? AND status = 'active'`,
+    ).bind(input.abandonedAt, input.draftId, input.studentId),
+    db.prepare("DELETE FROM submission_draft_images WHERE draft_id = ?").bind(input.draftId),
+  );
+  await db.batch(statements);
+  return keys;
+}
+
+export async function completeSubmissionDraft(
+  db: HomeworkDatabase,
+  input: {
+    draftId: string;
+    studentId: number;
+    completionKey: string;
+    answers: Array<{ questionId: number; answer: string }>;
+    submittedAt: number;
+  },
+): Promise<SubmissionView & { obsoleteObjectKeys: string[] }> {
+  if (isCloudBaseDatabase(db)) {
+    const result = await db.call<
+      (SubmissionView & { obsoleteObjectKeys: string[] })
+      | "SUBMISSION_NOT_ELIGIBLE"
+      | "DRAFT_NOT_FOUND"
+      | "DRAFT_EXPIRED"
+      | "DRAFT_COMPLETION_CONFLICT"
+      | "DRAFT_IMAGES_INVALID"
+    >("complete_submission_draft", input);
+    if (result === "SUBMISSION_NOT_ELIGIBLE") throw new SubmissionNotEligibleError();
+    if (typeof result === "string") throw new SubmissionDraftError(result);
+    return result;
+  }
+  const raw = await db.prepare(
+    `SELECT id, student_id, assignment_id, status, completion_key,
+            completed_submission_id, created_at, updated_at, expires_at
+       FROM submission_drafts WHERE id = ? AND student_id = ?`,
+  ).bind(input.draftId, input.studentId).first<SubmissionDraftRow>();
+  if (!raw) throw new SubmissionDraftError("DRAFT_NOT_FOUND");
+  if (raw.status === "completed") {
+    if (raw.completion_key !== input.completionKey || raw.completed_submission_id === null) {
+      throw new SubmissionDraftError("DRAFT_COMPLETION_CONFLICT");
+    }
+    const prior = await submissionById(db, raw.completed_submission_id);
+    if (!prior) throw new SubmissionDraftError("DRAFT_NOT_FOUND");
+    return { ...prior, obsoleteObjectKeys: [] };
+  }
+  if (raw.status !== "active") throw new SubmissionDraftError("DRAFT_NOT_FOUND");
+  if (raw.expires_at <= input.submittedAt) throw new SubmissionDraftError("DRAFT_EXPIRED");
+  const images = await loadSubmissionDraftImages(db, raw.id);
+  if (
+    images.length < 1
+    || images.length > 12
+    || images.some((image, index) => image.position !== index)
+  ) throw new SubmissionDraftError("DRAFT_IMAGES_INVALID");
+  const submission = await saveSubmissionWithImages(db, {
+    assignmentId: raw.assignment_id,
+    studentId: input.studentId,
+    images: images.map((image) => ({
+      objectKey: image.objectKey,
+      contentType: image.contentType,
+      fileSize: image.fileSize,
+      thumbnailObjectKey: image.thumbnailObjectKey,
+      thumbnailSize: image.thumbnailSize,
+    })),
+    answers: input.answers,
+    submittedAt: input.submittedAt,
+  });
+  await db.batch([
+    db.prepare(
+      `UPDATE submission_drafts
+          SET status = 'completed', completion_key = ?, completed_submission_id = ?, updated_at = ?
+        WHERE id = ? AND student_id = ? AND status = 'active'`,
+    ).bind(input.completionKey, submission.id, input.submittedAt, raw.id, input.studentId),
+    db.prepare("DELETE FROM submission_draft_images WHERE draft_id = ?").bind(raw.id),
+  ]);
+  return submission;
+}
+
+export async function expireSubmissionDrafts(
+  db: HomeworkDatabase,
+  now: number,
+  limit: number,
+): Promise<string[]> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<string[]>("expire_submission_drafts", { now, limit });
+  }
+  const drafts = await db.prepare(
+    `SELECT id FROM submission_drafts
+      WHERE status = 'active' AND expires_at <= ?
+      ORDER BY expires_at, id LIMIT ?`,
+  ).bind(now, limit).all<{ id: string }>();
+  const keys: string[] = [];
+  for (const draft of drafts.results) {
+    const images = await db.prepare(
+      `SELECT object_key, thumbnail_key FROM submission_draft_images
+        WHERE draft_id = ? ORDER BY position`,
+    ).bind(draft.id).all<{ object_key: string; thumbnail_key: string }>();
+    keys.push(...images.results.flatMap((image) => [image.object_key, image.thumbnail_key]));
+  }
+  const statements: D1PreparedStatement[] = keys.map((key) => db.prepare(
+    `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at) VALUES (?, ?)`,
+  ).bind(key, now));
+  for (const draft of drafts.results) {
+    statements.push(
+      db.prepare(
+        `UPDATE submission_drafts SET status = 'abandoned', updated_at = ?
+          WHERE id = ? AND status = 'active' AND expires_at <= ?`,
+      ).bind(now, draft.id, now),
+      db.prepare("DELETE FROM submission_draft_images WHERE draft_id = ?").bind(draft.id),
+    );
+  }
+  if (statements.length > 0) await db.batch(statements);
+  return keys;
+}
+
 export async function submissionById(
   db: HomeworkDatabase,
   submissionId: number,
