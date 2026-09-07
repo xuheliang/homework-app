@@ -13,9 +13,9 @@
    ```
 
 2. 打开微信开发者工具，选择“导入项目”，项目目录选择仓库根目录（包含 `project.config.json` 的目录）。
-3. 本地联调可继续使用仓库中的 `touristappid`。需要体验版或真机调试时，在开发者工具中换成小程序真实 AppID；工具生成的 `project.private.config.json` 不要提交到 Git。
+3. 工程已配置“邹邹作业栏”的真实 AppID。微信开发者工具生成的 `project.private.config.json` 不要提交到 Git。
 4. 在“详情 → 本地设置”中，仅本地联调时勾选“不校验合法域名、web-view（业务域名）、TLS 版本以及 HTTPS 证书”。
-5. 确认 [`config.js`](./config.js) 的 `apiBaseUrl` 为 `http://localhost:8790`，编译后使用老师预先创建的学生姓名和密码登录。
+5. 如需连接本地 API，可临时把 [`config.js`](./config.js) 的 `apiBaseUrl` 改为 `http://localhost:8790`；提交代码前应恢复为正式 HTTPS 地址。
 
 如果开发者工具无法访问 `localhost`，把电脑局域网地址写入 `apiBaseUrl`，并确保手机与电脑在同一网络；这仍只适合本地调试。
 
@@ -23,8 +23,8 @@
 
 正式体验或发布前：
 
-1. 先完成 CloudBase 后端部署和数据库迁移，确认网页 API 可以通过已备案的 HTTPS 自定义域名访问。
-2. 把 [`config.js`](./config.js) 中的 `apiBaseUrl` 改为该 HTTPS 地址，不保留末尾 `/`。
+1. 先完成 CloudBase 后端部署和数据库迁移，确认网页 API 可以通过 HTTPS 域名访问。
+2. [`config.js`](./config.js) 已配置 CloudBase 正式 HTTPS 网关；绑定已备案自定义域名后，再把它替换为自定义域名且不保留末尾 `/`。
 3. 在微信公众平台“开发管理 → 开发设置 → 服务器域名”中配置：
    - `request` 合法域名：CloudBase API 自定义域名；
    - `uploadFile` 合法域名：当前实现通过 `request` 发送二进制表单，通常无需单独新增；
