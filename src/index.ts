@@ -48,6 +48,13 @@ import {
 } from "./roster-import";
 import { deriveReminders, type ReminderKind } from "./reminders";
 import {
+  draftExpiresAt,
+  parseDraftId,
+  parseIdempotencyKey,
+} from "./submission-drafts";
+import {
+  abandonSubmissionDraft,
+  addSubmissionDraftImage,
   assignmentStatus,
   changeStudentPassword,
   type AssignmentView,
@@ -55,9 +62,11 @@ import {
   type AssignmentStateAction,
   type MonthlyCleanupPreview,
   clearStudents,
+  completeSubmissionDraft,
   consumeStudentImportPreview,
   createAssignmentRecord,
   createClass,
+  createOrResumeSubmissionDraft,
   deleteClass,
   deleteMonthlyAssignments,
   deleteExpiredStudentImportPreviews,
@@ -65,6 +74,7 @@ import {
   deleteArchivedAssignment,
   deleteStudent,
   discardReferencedQueuedImageKeys,
+  expireSubmissionDrafts,
   listAdminAssignments,
   listClasses,
   listReminderInputs,
@@ -78,6 +88,7 @@ import {
   previewMonthlyCleanup,
   queuedImageKeys,
   queueImageDeletionKeys,
+  removeSubmissionDraftImage,
   saveSubmissionWithImages,
   saveSubmissionFeedback,
   resetStudentPassword,
@@ -91,9 +102,11 @@ import {
   studentCredentialsByLogin,
   SubmissionNotEligibleError,
   SubmissionFeedbackTargetError,
+  SubmissionDraftError,
   SubmissionVersionConflictError,
   submissionImageById,
   submissionById,
+  submissionDraftById,
   targetAssignment,
   transitionAssignment,
   updateAssignmentRecord,
@@ -927,6 +940,275 @@ async function submitImage(
   );
 }
 
+function randomOpaqueId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function publicSubmissionDraft(draft: Awaited<ReturnType<typeof createOrResumeSubmissionDraft>>) {
+  return {
+    id: draft.id,
+    assignmentId: draft.assignmentId,
+    status: draft.status,
+    createdAt: draft.createdAt,
+    updatedAt: draft.updatedAt,
+    expiresAt: draft.expiresAt,
+    images: draft.images.map((image) => ({
+      id: image.id,
+      position: image.position,
+      uploadKey: image.uploadKey,
+      contentType: image.contentType,
+      fileSize: image.fileSize,
+      thumbnailSize: image.thumbnailSize,
+      createdAt: image.createdAt,
+    })),
+  };
+}
+
+function publicCompletedSubmission(
+  submission: Awaited<ReturnType<typeof completeSubmissionDraft>>,
+) {
+  return {
+    id: submission.id,
+    version: submission.version,
+    submittedAt: submission.submittedAt,
+    isLate: submission.isLate,
+    answers: submission.answers,
+    feedback: submission.feedback,
+    images: publicImages(submission.images),
+  };
+}
+
+async function queueAndFlushImageKeys(env: Env, keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  await queueImageDeletionKeys(env.DB, keys);
+  await flushImageDeletionQueueBestEffort(env);
+}
+
+function mapSubmissionDraftError(error: unknown): never {
+  if (error instanceof SubmissionNotEligibleError) {
+    throw new ApiError(409, "当前作业不接受提交");
+  }
+  if (error instanceof SubmissionDraftError) {
+    if (error.code === "DRAFT_NOT_FOUND") throw new ApiError(404, "提交草稿不存在");
+    if (error.code === "DRAFT_EXPIRED") throw new ApiError(409, "提交草稿已过期，请重新开始");
+    if (error.code === "DRAFT_COMPLETION_CONFLICT") {
+      throw new ApiError(409, "提交请求已变化，请刷新后重试");
+    }
+    throw new ApiError(400, "请至少上传 1 张并按顺序排列作业图片");
+  }
+  throw error;
+}
+
+async function requireOwnedActiveDraft(request: Request, env: Env, draftIdText: string) {
+  const session = requireRole(await getSession(request, env), "student");
+  const draftId = parseDraftId(draftIdText);
+  const draft = await submissionDraftById(env.DB, draftId, session.studentId!);
+  if (!draft) throw new ApiError(404, "提交草稿不存在");
+  if (draft.expiresAt <= Date.now()) {
+    await expireSubmissionDrafts(env.DB, Date.now(), 20);
+    await flushImageDeletionQueueBestEffort(env);
+    throw new ApiError(409, "提交草稿已过期，请重新开始");
+  }
+  return { session, draftId, draft };
+}
+
+async function createSubmissionDraft(request: Request, env: Env): Promise<Response> {
+  requireMutationSource(request);
+  const session = requireRole(await getSession(request, env), "student");
+  const body = await readJsonObject(request);
+  const assignmentId = positiveId(body.assignmentId, "作业编号");
+  const assignment = await targetAssignment(env.DB, assignmentId, session.studentId!);
+  if (!assignment) throw new ApiError(403, "这项作业没有布置给你");
+  if (assignment.status !== "published") throw new ApiError(409, "当前作业不接受提交");
+  const now = Date.now();
+  await expireSubmissionDrafts(env.DB, now, 20);
+  await flushImageDeletionQueueBestEffort(env);
+  try {
+    const draft = await createOrResumeSubmissionDraft(env.DB, {
+      id: randomOpaqueId(),
+      studentId: session.studentId!,
+      assignmentId,
+      createdAt: now,
+      expiresAt: draftExpiresAt(now),
+    });
+    return json({ draft: publicSubmissionDraft(draft) }, draft.createdAt === now ? 201 : 200);
+  } catch (error) {
+    mapSubmissionDraftError(error);
+  }
+}
+
+async function readSubmissionDraft(
+  request: Request,
+  env: Env,
+  draftIdText: string,
+): Promise<Response> {
+  const { draft } = await requireOwnedActiveDraft(request, env, draftIdText);
+  return json({ draft: publicSubmissionDraft(draft) });
+}
+
+async function uploadSubmissionDraftImage(
+  request: Request,
+  env: Env,
+  draftIdText: string,
+): Promise<Response> {
+  requireMutationSource(request);
+  const { session, draftId, draft } = await requireOwnedActiveDraft(request, env, draftIdText);
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new ApiError(400, "图片上传内容无效");
+  }
+  const imageFields = form.getAll("image");
+  const thumbnailFields = form.getAll("thumbnail");
+  if (imageFields.length !== 1 || !(imageFields[0] instanceof File)) {
+    throw new ApiError(400, "请选择一张作业截图");
+  }
+  if (thumbnailFields.length !== 1 || !(thumbnailFields[0] instanceof File)) {
+    throw new ApiError(400, "图片需要一张缩略图");
+  }
+  const image = imageFields[0];
+  const thumbnail = thumbnailFields[0];
+  const uploadKey = parseIdempotencyKey(form.get("uploadKey"), "上传标识");
+  const position = Number(form.get("position"));
+  if (!Number.isInteger(position) || position < 0 || position >= MAX_IMAGE_COUNT) {
+    throw new ApiError(400, "图片顺序无效");
+  }
+  const previous = draft.images.find((item) => item.uploadKey === uploadKey);
+  if (previous) {
+    return json({ image: publicSubmissionDraft({ ...draft, images: [previous] }).images[0] });
+  }
+  if (!IMAGE_TYPES.has(image.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP 或 GIF 图片");
+  if (image.size === 0) throw new ApiError(400, "图片不能为空");
+  if (image.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
+  if (thumbnail.type !== "image/jpeg") throw new ApiError(415, "缩略图必须为 JPEG 格式");
+  if (thumbnail.size === 0) throw new ApiError(400, "缩略图不能为空");
+  if (thumbnail.size > MAX_THUMBNAIL_BYTES) throw new ApiError(413, "缩略图不能超过 200 KiB");
+  if (draft.images.length >= MAX_IMAGE_COUNT) throw new ApiError(400, "最多上传 12 张作业图片");
+
+  const objectId = crypto.randomUUID();
+  const objectKey = `drafts/${session.studentId}/${draftId}/${objectId}.${imageExtension(image.type)}`;
+  const thumbnailObjectKey = `drafts/${session.studentId}/${draftId}/${objectId}.thumb.jpg`;
+  const uploadedObjects = [
+    { key: objectKey, value: await image.arrayBuffer() },
+    { key: thumbnailObjectKey, value: await thumbnail.arrayBuffer() },
+  ];
+  try {
+    await putImagesWithRollback(env.SUBMISSIONS, uploadedObjects);
+  } catch (error) {
+    await queueFailedFreshImageCleanup(env, error);
+    throw error;
+  }
+
+  try {
+    const stored = await addSubmissionDraftImage(env.DB, {
+      draftId,
+      studentId: session.studentId!,
+      uploadKey,
+      position,
+      objectKey,
+      contentType: image.type,
+      fileSize: image.size,
+      thumbnailObjectKey,
+      thumbnailSize: thumbnail.size,
+      createdAt: Date.now(),
+    });
+    if (stored.objectKey !== objectKey) {
+      await queueAndFlushImageKeys(env, [objectKey, thumbnailObjectKey]);
+    }
+    return json({
+      image: publicSubmissionDraft({ ...draft, images: [stored] }).images[0],
+    }, stored.objectKey === objectKey ? 201 : 200);
+  } catch (error) {
+    const { failed } = await deleteImages(env.SUBMISSIONS, [objectKey, thumbnailObjectKey]);
+    if (failed.length > 0) await queueImageDeletionKeys(env.DB, failed);
+    mapSubmissionDraftError(error);
+  }
+}
+
+async function deleteSubmissionDraftImage(
+  request: Request,
+  env: Env,
+  draftIdText: string,
+  imageIdText: string,
+): Promise<Response> {
+  requireMutationSource(request);
+  const { session, draftId } = await requireOwnedActiveDraft(request, env, draftIdText);
+  const keys = await removeSubmissionDraftImage(env.DB, {
+    draftId,
+    studentId: session.studentId!,
+    imageId: positiveId(imageIdText, "图片编号"),
+    removedAt: Date.now(),
+  });
+  if (keys.length === 0) throw new ApiError(404, "草稿图片不存在");
+  await queueAndFlushImageKeys(env, keys);
+  return new Response(null, { status: 204 });
+}
+
+async function abandonSubmissionDraftRequest(
+  request: Request,
+  env: Env,
+  draftIdText: string,
+): Promise<Response> {
+  requireMutationSource(request);
+  const { session, draftId } = await requireOwnedActiveDraft(request, env, draftIdText);
+  const keys = await abandonSubmissionDraft(env.DB, {
+    draftId,
+    studentId: session.studentId!,
+    abandonedAt: Date.now(),
+  });
+  await flushImageDeletionQueueBestEffort(env);
+  if (keys.length > 0) await flushImageDeletionQueueBestEffort(env);
+  return new Response(null, { status: 204 });
+}
+
+async function completeSubmissionDraftRequest(
+  request: Request,
+  env: Env,
+  draftIdText: string,
+): Promise<Response> {
+  requireMutationSource(request);
+  const session = requireRole(await getSession(request, env), "student");
+  const draftId = parseDraftId(draftIdText);
+  const body = await readJsonObject(request);
+  const completionKey = parseIdempotencyKey(body.completionKey, "提交标识");
+  const draft = await submissionDraftById(env.DB, draftId, session.studentId!);
+  let answers: Array<{ questionId: number; answer: string }>;
+  if (draft) {
+    if (draft.expiresAt <= Date.now()) {
+      await expireSubmissionDrafts(env.DB, Date.now(), 20);
+      await flushImageDeletionQueueBestEffort(env);
+      throw new ApiError(409, "提交草稿已过期，请重新开始");
+    }
+    const assignment = await targetAssignment(env.DB, draft.assignmentId, session.studentId!);
+    if (!assignment || assignment.status !== "published") {
+      throw new ApiError(409, "当前作业不接受提交");
+    }
+    answers = validateAnswers(assignment.questions, body.answers ?? []);
+  } else {
+    // Completed drafts are intentionally hidden by the active-draft read API;
+    // the repository still resolves a retry by completion key atomically.
+    if (!Array.isArray(body.answers)) throw new ApiError(400, "简答题答案无效");
+    answers = body.answers as Array<{ questionId: number; answer: string }>;
+  }
+  try {
+    const submission = await completeSubmissionDraft(env.DB, {
+      draftId,
+      studentId: session.studentId!,
+      completionKey,
+      answers,
+      submittedAt: Date.now(),
+    });
+    await flushImageDeletionQueueBestEffort(env);
+    return json({ submission: publicCompletedSubmission(submission) }, submission.version === 1 ? 201 : 200);
+  } catch (error) {
+    mapSubmissionDraftError(error);
+  }
+}
+
 async function readSubmissionImage(
   request: Request,
   env: Env,
@@ -1120,6 +1402,34 @@ export async function handleRequest(
       if (request.method === "POST" && url.pathname === "/api/reminders/read") {
         return await readReminder(request, env);
       }
+      if (request.method === "POST" && url.pathname === "/api/submission-drafts") {
+        return await createSubmissionDraft(request, env);
+      }
+      const draftImageMatch = url.pathname.match(
+        /^\/api\/submission-drafts\/([A-Za-z0-9_-]+)\/images\/(\d+)$/,
+      );
+      if (request.method === "DELETE" && draftImageMatch) {
+        return await deleteSubmissionDraftImage(request, env, draftImageMatch[1], draftImageMatch[2]);
+      }
+      const draftUploadMatch = url.pathname.match(
+        /^\/api\/submission-drafts\/([A-Za-z0-9_-]+)\/images$/,
+      );
+      if (request.method === "POST" && draftUploadMatch) {
+        return await uploadSubmissionDraftImage(request, env, draftUploadMatch[1]);
+      }
+      const draftCompleteMatch = url.pathname.match(
+        /^\/api\/submission-drafts\/([A-Za-z0-9_-]+)\/complete$/,
+      );
+      if (request.method === "POST" && draftCompleteMatch) {
+        return await completeSubmissionDraftRequest(request, env, draftCompleteMatch[1]);
+      }
+      const draftMatch = url.pathname.match(/^\/api\/submission-drafts\/([A-Za-z0-9_-]+)$/);
+      if (request.method === "GET" && draftMatch) {
+        return await readSubmissionDraft(request, env, draftMatch[1]);
+      }
+      if (request.method === "DELETE" && draftMatch) {
+        return await abandonSubmissionDraftRequest(request, env, draftMatch[1]);
+      }
       if (request.method === "GET" && url.pathname === "/api/admin/cleanup/monthly-preview") {
         return await previewCleanupMonth(request, env);
       }
@@ -1264,7 +1574,10 @@ export default {
     return handleRequest(request, env);
   },
   scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
-    ctx.waitUntil(flushImageDeletionQueue(env).catch((error) => {
+    ctx.waitUntil((async () => {
+      await expireSubmissionDrafts(env.DB, Date.now(), 200);
+      await flushImageDeletionQueue(env);
+    })().catch((error) => {
       console.error("Scheduled image deletion queue flush failed", error);
       throw error;
     }));
