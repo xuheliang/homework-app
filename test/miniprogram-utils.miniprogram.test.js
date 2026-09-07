@@ -8,6 +8,7 @@ import { addImages, buildMultipart, MAX_IMAGES } from "../miniprogram/utils/imag
 function fakeWx(initial = {}) {
   const values = new Map(Object.entries(initial));
   return {
+    env: { USER_DATA_PATH: "wxfile://usr" },
     getStorageSync: vi.fn((key) => values.get(key)),
     setStorageSync: vi.fn((key, value) => values.set(key, value)),
     removeStorageSync: vi.fn((key) => values.delete(key)),
@@ -47,6 +48,35 @@ describe("mini program session and request utilities", () => {
     await expect(client.request({ path: "/api/me" })).rejects.toMatchObject({ status: 401 });
     expect(runtime.removeStorageSync).toHaveBeenCalledWith("homework_session_token");
     expect(runtime.reLaunch).toHaveBeenCalledWith({ url: "/pages/login/login" });
+  });
+
+  it("downloads protected images with the bearer token into a local file", async () => {
+    const runtime = fakeWx({ homework_session_token: "t".repeat(43) });
+    const writeFile = vi.fn(({ success }) => success());
+    runtime.getFileSystemManager = vi.fn(() => ({ writeFile }));
+    runtime.request.mockImplementation(({ success }) => success({
+      statusCode: 200,
+      data: new Uint8Array([1, 2, 3]).buffer,
+      header: { "content-type": "image/jpeg" },
+    }));
+    const session = createSessionStore(runtime);
+    const client = createApiClient({ wx: runtime, baseUrl: "https://api.example.com", session });
+
+    const filePath = await client.downloadImage({
+      path: "/api/submission-images/9/thumbnail",
+      cacheKey: "submission-9-thumbnail",
+    });
+
+    expect(filePath).toBe("wxfile://usr/submission-9-thumbnail.jpg");
+    expect(runtime.request).toHaveBeenCalledWith(expect.objectContaining({
+      url: "https://api.example.com/api/submission-images/9/thumbnail",
+      responseType: "arraybuffer",
+      header: { authorization: `Bearer ${"t".repeat(43)}` },
+    }));
+    expect(writeFile).toHaveBeenCalledWith(expect.objectContaining({
+      filePath,
+      data: expect.any(ArrayBuffer),
+    }));
   });
 });
 

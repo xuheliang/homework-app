@@ -122,4 +122,28 @@ describe("student mini program page controllers", () => {
     page.setData({ images: [{ status: "uploading" }], submitting: false });
     expect(page.canSubmit()).toBe(false);
   });
+
+  it("materializes protected submitted thumbnails before rendering them", async () => {
+    const api = {
+      request: vi.fn().mockResolvedValue({
+        images: [{ imageId: 9, position: 0, url: "/api/submission-images/9/thumbnail" }],
+      }),
+      downloadImage: vi.fn().mockResolvedValue("wxfile://usr/submission-7-9-thumbnail.jpg"),
+    };
+    const page = registerPage("assignment-detail/assignment-detail.js", {
+      globalData: { api, session: {} },
+    });
+
+    await page.loadSubmittedThumbnails(7);
+
+    expect(api.downloadImage).toHaveBeenCalledWith({
+      path: "/api/submission-images/9/thumbnail",
+      cacheKey: "submission-7-9-thumbnail",
+    });
+    expect(page.data.submittedImages).toEqual([{
+      imageId: 9,
+      position: 0,
+      url: "wxfile://usr/submission-7-9-thumbnail.jpg",
+    }]);
+  });
 });

@@ -18,6 +18,20 @@ function normalizeApiError(value) {
   return new ApiClientError("网络连接失败，请稍后重试");
 }
 
+function imageExtension(headers = {}) {
+  const contentType = String(headers["content-type"] || headers["Content-Type"] || "").toLowerCase();
+  if (contentType.includes("png")) return "png";
+  if (contentType.includes("webp")) return "webp";
+  if (contentType.includes("gif")) return "gif";
+  return "jpg";
+}
+
+function writeImage(wx, filePath, data) {
+  return new Promise((resolve, reject) => {
+    wx.getFileSystemManager().writeFile({ filePath, data, success: () => resolve(filePath), fail: reject });
+  });
+}
+
 function createApiClient({ wx, baseUrl, session }) {
   const root = String(baseUrl || "").replace(/\/+$/, "");
   function rejectSession() {
@@ -39,6 +53,33 @@ function createApiClient({ wx, baseUrl, session }) {
             }
             if (response.statusCode === 401 && auth) rejectSession();
             reject(normalizeApiError(response));
+          },
+          fail(error) {
+            reject(normalizeApiError(error));
+          },
+        });
+      });
+    },
+    downloadImage({ path, cacheKey }) {
+      return new Promise((resolve, reject) => {
+        wx.request({
+          url: path.startsWith("https://") ? path : `${root}${path}`,
+          method: "GET",
+          responseType: "arraybuffer",
+          header: session.authorizationHeader(),
+          async success(response) {
+            if (response.statusCode < 200 || response.statusCode >= 300) {
+              if (response.statusCode === 401) rejectSession();
+              reject(normalizeApiError(response));
+              return;
+            }
+            try {
+              const safeKey = String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_");
+              const filePath = `${wx.env.USER_DATA_PATH}/${safeKey}.${imageExtension(response.header)}`;
+              resolve(await writeImage(wx, filePath, response.data));
+            } catch (error) {
+              reject(normalizeApiError(error));
+            }
           },
           fail(error) {
             reject(normalizeApiError(error));

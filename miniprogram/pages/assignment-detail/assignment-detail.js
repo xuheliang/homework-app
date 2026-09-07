@@ -73,10 +73,22 @@ Page({
       const result = await getApp().globalData.api.request({
         path: `/api/submissions/${submissionId}/image-links?kind=thumbnail`,
       });
-      this.setData({ submittedImages: result.images || [] });
+      const submittedImages = await this.materializeImageLinks(result.images || [], submissionId, "thumbnail");
+      this.setData({ submittedImages });
     } catch (_) {
       this.setData({ submittedImages: [] });
     }
+  },
+  async materializeImageLinks(images, submissionId, kind) {
+    const api = getApp().globalData.api;
+    return Promise.all(images.map(async (item) => {
+      if (!String(item.url || "").startsWith("/api/")) return item;
+      const url = await api.downloadImage({
+        path: item.url,
+        cacheKey: `submission-${submissionId}-${item.imageId}-${kind}`,
+      });
+      return { ...item, url };
+    }));
   },
   updateAnswer(event) {
     const questionId = event.currentTarget.dataset.id;
@@ -214,7 +226,8 @@ Page({
       const result = await getApp().globalData.api.request({
         path: `/api/submissions/${submission.id}/image-links?kind=original`,
       });
-      const urls = (result.images || []).map((item) => item.url);
+      const images = await this.materializeImageLinks(result.images || [], submission.id, "original");
+      const urls = images.map((item) => item.url);
       wx.previewImage({ current: urls[event.currentTarget.dataset.index] || urls[0], urls });
     } catch (error) {
       this.setData({ error: error.message });
