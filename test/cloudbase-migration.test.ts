@@ -4,6 +4,7 @@ import securitySql from "../cloudbase/migrations/20260904001000_secure_rpc_gatew
 import envelopeSql from "../cloudbase/migrations/20260904002000_rpc_result_envelope.sql?raw";
 import passwordSql from "../cloudbase/migrations/20260905000000_student_passwords.sql?raw";
 import classroomSql from "../cloudbase/migrations/20260906000000_classroom_workflows.sql?raw";
+import draftSql from "../cloudbase/migrations/20260907000000_submission_drafts.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -141,5 +142,17 @@ describe("CloudBase classroom workflows migration", () => {
     }
     expect(classroomSql).toContain("homework_classroom_operation(p_operation, p_payload)");
     expect(classroomSql).toContain("'__homework_rpc_result'");
+  });
+});
+
+describe("CloudBase submission draft migration", () => {
+  it("creates durable, expiring, idempotent submission drafts", () => {
+    expect(draftSql).toMatch(/CREATE TABLE submission_drafts\b/i);
+    expect(draftSql).toMatch(/CREATE TABLE submission_draft_images\b/i);
+    expect(draftSql).toMatch(/WHERE status = 'active'/i);
+    expect(draftSql).toContain("completion_key");
+    expect(draftSql).toContain("upload_key");
+    expect(draftSql).toContain("expires_at");
+    expect(draftSql).toContain("ON DELETE CASCADE");
   });
 });

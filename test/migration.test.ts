@@ -89,3 +89,31 @@ describe("classroom workflows migration", () => {
     ).bind(1_787_810_000_001).run()).resolves.toBeDefined();
   });
 });
+
+describe("submission draft migration", () => {
+  it("creates durable drafts and ordered draft images", async () => {
+    const rows = await env.DB.prepare(
+      `SELECT name FROM sqlite_schema
+        WHERE type = 'table' AND name IN (
+          'submission_drafts',
+          'submission_draft_images'
+        ) ORDER BY name`,
+    ).all<{ name: string }>();
+
+    expect(rows.results.map((row) => row.name)).toEqual([
+      "submission_draft_images",
+      "submission_drafts",
+    ]);
+
+    const indexes = await env.DB.prepare(
+      `SELECT name, sql FROM sqlite_schema
+        WHERE type = 'index' AND tbl_name IN (
+          'submission_drafts', 'submission_draft_images'
+        )`,
+    ).all<{ name: string; sql: string | null }>();
+    const sql = indexes.results.map((row) => row.sql ?? "").join("\n");
+    expect(sql).toContain("WHERE status = 'active'");
+    expect(sql).toContain("upload_key");
+    expect(sql).toContain("expires_at");
+  });
+});
