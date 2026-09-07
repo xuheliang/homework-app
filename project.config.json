@@ -1,0 +1,14 @@
+{
+  "appid": "touristappid",
+  "projectname": "zouzou-homework-student",
+  "description": "邹邹作业栏学生端微信小程序",
+  "miniprogramRoot": "miniprogram/",
+  "compileType": "miniprogram",
+  "setting": {
+    "es6": true,
+    "enhance": true,
+    "minified": true,
+    "postcss": true,
+    "urlCheck": false
+  }
+}

@@ -1,0 +1,19 @@
+page {
+  background: #f3fafc;
+  color: #12313d;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 30rpx;
+}
+
+.page-shell { min-height: 100vh; padding: 28rpx 28rpx 52rpx; box-sizing: border-box; }
+.card { background: #fff; border: 1rpx solid #dceef3; border-radius: 28rpx; box-shadow: 0 12rpx 32rpx rgba(8, 77, 99, .07); }
+.button-primary { min-height: 88rpx; border: 0; border-radius: 22rpx; background: #087ea4; color: #fff; font-weight: 650; }
+.button-primary::after { border: 0; }
+.button-primary[disabled] { background: #a8cbd6; color: rgba(255, 255, 255, .9); }
+.button-quiet { min-height: 88rpx; border: 1rpx solid #b9dce5; border-radius: 22rpx; background: #fff; color: #087ea4; }
+.button-quiet::after { border: 0; }
+.field { min-height: 92rpx; box-sizing: border-box; border: 2rpx solid #cee6ec; border-radius: 20rpx; background: #fbfeff; padding: 0 26rpx; }
+.muted { color: #66838f; }
+.error-text { color: #be3f4b; }
+.section-title { font-size: 36rpx; font-weight: 700; letter-spacing: .5rpx; }
+.safe-bottom { padding-bottom: calc(40rpx + env(safe-area-inset-bottom)); }

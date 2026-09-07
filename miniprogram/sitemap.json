@@ -1,0 +1,4 @@
+{
+  "desc": "邹邹作业栏学生端",
+  "rules": [{ "action": "disallow", "page": "*" }]
+}
