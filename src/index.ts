@@ -1309,9 +1309,14 @@ async function readSubmissionImageLinks(
     ? image.thumbnailObjectKey ?? image.objectKey
     : image.objectKey);
   const imageStore: HomeworkImageStore = env.SUBMISSIONS;
-  const signed = imageStore.signedUrls
-    ? await imageStore.signedUrls(keys, 600)
-    : null;
+  let signed: Map<string, string> | null = null;
+  if (imageStore.signedUrls) {
+    try {
+      signed = await imageStore.signedUrls(keys, 600);
+    } catch {
+      signed = null;
+    }
+  }
   return json({
     images: images.map((image, index) => ({
       imageId: image.id,

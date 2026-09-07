@@ -118,4 +118,27 @@ describe("on-demand private image links", () => {
     expect(signedUrls).toHaveBeenCalledWith([expect.stringContaining(".thumb.jpg")], 600);
     expect(body.images[0].url).toMatch(/^https:\/\/signed\.example\//);
   });
+
+  it("falls back to protected image routes when signed URL generation fails", async () => {
+    const { ownerCookie, submission } = await fixture();
+    const store: HomeworkImageStore = {
+      put: vi.fn(),
+      get: vi.fn(),
+      delete: vi.fn(),
+      signedUrls: vi.fn(async () => {
+        throw new Error("signed URL service unavailable");
+      }),
+    };
+    const response = await handleRequest(new Request(
+      `${baseUrl}/api/submissions/${submission.id}/image-links?kind=thumbnail`,
+      { headers: { cookie: ownerCookie } },
+    ), { ...(env as unknown as HomeworkEnvironment), SUBMISSIONS: store });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ images: [{
+      imageId: submission.images[0].id,
+      position: 0,
+      url: `/api/submission-images/${submission.images[0].id}/thumbnail`,
+    }] });
+  });
 });
