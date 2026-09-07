@@ -16,8 +16,10 @@ import {
 import {
   ApiError,
   errorResponse,
+  isMiniProgramRequest,
   json,
   readJsonObject,
+  requireMutationSource,
   requireSameOrigin,
 } from "./http";
 import {
@@ -159,12 +161,14 @@ function publicAssignment(assignment: AssignmentView) {
 }
 
 async function login(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  const miniProgram = isMiniProgramRequest(request);
+  if (!miniProgram) requireSameOrigin(request);
   const body = await readJsonObject(request);
   const loginName = normalizeLoginName(body.name);
   if (!isAllowedLoginName(loginName)) throw new ApiError(400, "姓名格式无效");
 
   if (loginName === "zouzou") {
+    if (miniProgram) throw new ApiError(403, "管理员请使用网页端登录");
     if (!(await passwordMatches(body.password, env.ADMIN_PASSWORD))) {
       throw new ApiError(401, "姓名或密码错误");
     }
@@ -182,6 +186,12 @@ async function login(request: Request, env: Env): Promise<Response> {
     : await studentPasswordMatches(body.password, student.passwordHash));
   if (!student || !passwordAccepted) throw new ApiError(401, "姓名或密码错误");
   const { token } = await createSession(env, "student", student.displayName, student.id);
+  if (miniProgram) {
+    return json({
+      user: { role: "student", name: student.displayName },
+      sessionToken: token,
+    });
+  }
   return json(
     { user: { role: "student", name: student.displayName } },
     200,
@@ -199,7 +209,7 @@ async function studentPasswordAccepted(
 }
 
 async function updateMyPassword(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   const session = requireRole(await getSession(request, env), "student");
   const body = await readJsonObject(request);
   const credentials = await studentCredentialsById(env.DB, session.studentId!);
@@ -226,7 +236,7 @@ async function updateMyPassword(request: Request, env: Env): Promise<Response> {
 }
 
 async function logout(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   const session = await getSession(request, env);
   if (session) {
     await deleteSessionRecord(env.DB, session.tokenHash);
@@ -499,7 +509,7 @@ async function listReminders(request: Request, env: Env): Promise<Response> {
 }
 
 async function readReminder(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   const session = requireRole(await getSession(request, env), "student");
   const body = await readJsonObject(request);
   const assignmentId = positiveId(body.assignmentId, "作业编号");
@@ -803,7 +813,7 @@ async function submitImage(
   env: Env,
   assignmentIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   const session = requireRole(await getSession(request, env), "student");
   const assignmentId = parseAssignmentId(assignmentIdText);
   const assignment = await targetAssignment(env.DB, assignmentId, session.studentId!);

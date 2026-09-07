@@ -37,6 +37,22 @@ export function requireSameOrigin(request: Request): void {
   }
 }
 
+export function isMiniProgramRequest(request: Request): boolean {
+  return request.headers.get("x-client") === "wechat-miniprogram";
+}
+
+export function getBearerToken(request: Request): string | null {
+  const authorization = request.headers.get("authorization");
+  if (authorization === null) return null;
+  const match = /^Bearer ([A-Za-z0-9_-]{40,80})$/.exec(authorization);
+  if (!match) throw new ApiError(401, "登录凭证无效");
+  return match[1];
+}
+
+export function requireMutationSource(request: Request): void {
+  if (getBearerToken(request) === null) requireSameOrigin(request);
+}
+
 export function getCookie(request: Request, name: string): string | null {
   const header = request.headers.get("cookie") ?? "";
   for (const part of header.split(";")) {

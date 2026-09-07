@@ -1,4 +1,4 @@
-import { ApiError, getCookie } from "./http";
+import { ApiError, getBearerToken, getCookie } from "./http";
 import type { HomeworkEnvironment } from "./platform";
 import { createSessionRecord, deleteSessionRecord, getSessionRecord } from "./repository";
 
@@ -148,7 +148,10 @@ export function expiredSessionCookie(): string {
 }
 
 export async function getSession(request: Request, env: HomeworkEnvironment): Promise<Session | null> {
-  const token = getCookie(request, SESSION_COOKIE);
+  const bearer = getBearerToken(request);
+  const cookie = getCookie(request, SESSION_COOKIE);
+  if (bearer && cookie) throw new ApiError(401, "登录凭证无效");
+  const token = bearer ?? cookie;
   if (!token) return null;
   const tokenHash = await hashToken(token);
   const row = await getSessionRecord(env.DB, tokenHash);
