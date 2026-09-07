@@ -1,0 +1,16 @@
+.login-page { position: relative; min-height: 100vh; overflow: hidden; padding: 150rpx 38rpx 60rpx; box-sizing: border-box; background: linear-gradient(155deg, #e8fbfc 0%, #f7fcfd 55%, #e9f5f8 100%); }
+.aura { position: absolute; border-radius: 50%; filter: blur(2rpx); }
+.aura-one { width: 460rpx; height: 460rpx; right: -190rpx; top: -140rpx; background: rgba(24, 181, 190, .2); }
+.aura-two { width: 360rpx; height: 360rpx; left: -210rpx; bottom: 80rpx; background: rgba(8, 126, 164, .12); }
+.brand { position: relative; text-align: center; }
+.logo { width: 136rpx; height: 136rpx; border-radius: 32rpx; box-shadow: 0 18rpx 40rpx rgba(8, 126, 164, .2); }
+.eyebrow { display: inline-block; margin-top: 28rpx; padding: 8rpx 18rpx; border-radius: 999rpx; background: #d9f3f5; color: #087ea4; font-size: 23rpx; font-weight: 650; }
+.brand-name { margin-top: 14rpx; font-size: 54rpx; font-weight: 760; letter-spacing: 3rpx; color: #103845; }
+.brand-note { margin-top: 14rpx; color: #527682; font-size: 27rpx; }
+.login-card { position: relative; margin-top: 62rpx; padding: 42rpx 36rpx 34rpx; }
+.welcome { font-size: 38rpx; font-weight: 700; }
+.hint { margin: 10rpx 0 30rpx; color: #66838f; font-size: 26rpx; }
+.input { margin-top: 20rpx; }
+.error { margin-top: 18rpx; font-size: 25rpx; }
+.submit { margin-top: 30rpx; }
+.default-tip { margin-top: 24rpx; text-align: center; color: #78939d; font-size: 23rpx; line-height: 1.6; }

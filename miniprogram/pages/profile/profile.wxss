@@ -1,0 +1,7 @@
+.identity { display: flex; align-items: center; gap: 24rpx; padding: 32rpx; }
+.avatar { width: 96rpx; height: 96rpx; line-height: 96rpx; text-align: center; border-radius: 30rpx; background: linear-gradient(140deg, #087ea4, #10a9b3); color: #fff; font-size: 40rpx; font-weight: 700; }
+.name { font-size: 38rpx; font-weight: 720; }.role { margin-top: 8rpx; font-size: 24rpx; }
+.password-card { margin-top: 24rpx; padding: 34rpx 30rpx; }
+.note { margin: 12rpx 0 26rpx; line-height: 1.6; font-size: 24rpx; }
+.input { margin-top: 18rpx; }.error { margin-top: 18rpx; font-size: 24rpx; }.save { margin-top: 28rpx; }
+.logout { margin-top: 28rpx; color: #a43e48; border-color: #ecc7cb; }

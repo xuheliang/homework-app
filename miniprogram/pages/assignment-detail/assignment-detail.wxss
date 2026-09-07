@@ -1,0 +1,20 @@
+.loading { padding: 60rpx 30rpx; text-align: center; color: #66838f; }
+.error { margin-bottom: 22rpx; padding: 22rpx 26rpx; font-size: 25rpx; }
+.brief { padding: 30rpx; }.brief-top, .section-head { display: flex; align-items: center; justify-content: space-between; }
+.due { color: #66838f; font-size: 23rpx; }.content { margin-top: 24rpx; font-size: 34rpx; font-weight: 680; line-height: 1.65; }
+.late { margin-top: 18rpx; color: #b63846; font-size: 24rpx; }
+.section { margin-top: 34rpx; }.count { font-size: 25rpx; }.upload-note { margin-top: 12rpx; font-size: 24rpx; line-height: 1.6; }
+.submitted-grid, .image-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14rpx; margin-top: 22rpx; }
+.submitted-image, .draft-image, .add-image { width: 100%; height: 202rpx; border-radius: 18rpx; }
+.submitted-image { background: #dceef3; }.feedback { margin-top: 20rpx; padding: 26rpx; background: #fff9ec; border-color: #f5dfaa; }
+.feedback-title { color: #96580f; font-weight: 700; font-size: 25rpx; }.feedback-text { margin-top: 14rpx; line-height: 1.65; }
+.question { margin-top: 18rpx; padding: 28rpx; }.prompt { font-size: 29rpx; font-weight: 650; line-height: 1.55; }
+.required { display: inline-block; margin-right: 12rpx; padding: 3rpx 10rpx; border-radius: 8rpx; background: #ffeaec; color: #b63846; font-size: 20rpx; vertical-align: 4rpx; }
+.answer { width: 100%; min-height: 190rpx; margin-top: 22rpx; box-sizing: border-box; padding: 22rpx; border-radius: 18rpx; background: #f3fafc; line-height: 1.6; }
+.limit { margin-top: 10rpx; text-align: right; color: #78939d; font-size: 22rpx; }
+.question-comment { margin-top: 18rpx; padding: 18rpx; border-radius: 14rpx; background: #fff6df; color: #8b591c; font-size: 24rpx; }
+.image-wrap { position: relative; overflow: hidden; border-radius: 18rpx; background: #fff; }.image-status { position: absolute; top: 10rpx; left: 10rpx; padding: 5rpx 10rpx; border-radius: 8rpx; background: rgba(16, 49, 61, .78); color: #fff; font-size: 20rpx; }
+.image-status.success { background: rgba(33, 122, 75, .9); }.image-status.error { background: rgba(182, 56, 70, .92); }
+.image-actions { display: flex; justify-content: space-around; min-height: 60rpx; line-height: 60rpx; color: #087ea4; font-size: 23rpx; }
+.add-image { display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; border: 2rpx dashed #9bcbd5; color: #087ea4; font-size: 24rpx; }
+.plus { margin-bottom: 8rpx; font-size: 48rpx; font-weight: 300; }.submit { margin-top: 34rpx; }

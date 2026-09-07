@@ -1,0 +1,14 @@
+<view class="page-shell safe-bottom">
+  <view class="headline"><view class="section-title">提醒</view><view class="muted">{{unreadCount}} 条未读</view></view>
+  <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+  <view class="loading card" wx:if="{{loading && !reminders.length}}">正在整理提醒…</view>
+  <empty-state wx:elif="{{!reminders.length}}" title="暂时没有提醒" description="新作业、截止时间和老师批注会出现在这里" />
+  <view wx:else>
+    <view class="reminder card {{item.unread ? 'unread' : ''}}" wx:for="{{reminders}}" wx:key="assignmentId" data-index="{{index}}" bindtap="openReminder">
+      <view class="dot" wx:if="{{item.unread}}"></view>
+      <view class="type">{{item.label}}</view>
+      <view class="summary">{{item.assignmentContent || item.content || '查看对应作业'}}</view>
+      <view class="time muted">{{item.timeText}}</view>
+    </view>
+  </view>
+</view>

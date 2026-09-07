@@ -1,0 +1,5 @@
+{
+  "navigationBarTitleText": "作业提醒",
+  "enablePullDownRefresh": true,
+  "usingComponents": { "empty-state": "/components/empty-state/empty-state" }
+}

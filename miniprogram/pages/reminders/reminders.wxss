@@ -1,0 +1,8 @@
+.headline { display: flex; align-items: baseline; justify-content: space-between; margin: 12rpx 4rpx 28rpx; }
+.loading { padding: 52rpx; text-align: center; color: #66838f; }
+.reminder { position: relative; margin-bottom: 18rpx; padding: 28rpx 30rpx; }
+.reminder.unread { border-color: #9bdce2; background: linear-gradient(135deg, #fff 50%, #effbfc); }
+.dot { position: absolute; right: 24rpx; top: 24rpx; width: 16rpx; height: 16rpx; border-radius: 50%; background: #0aa6b2; box-shadow: 0 0 0 8rpx rgba(10, 166, 178, .1); }
+.type { color: #087ea4; font-size: 25rpx; font-weight: 700; }
+.summary { max-width: 590rpx; margin-top: 14rpx; font-size: 31rpx; line-height: 1.5; font-weight: 620; }
+.time { margin-top: 16rpx; font-size: 23rpx; }.error { margin-bottom: 20rpx; }

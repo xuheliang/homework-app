@@ -1,0 +1,212 @@
+const { formatBeijingTime } = require("../../utils/assignments");
+const { answerLength, validateAnswers } = require("../../utils/forms");
+const { addImages, removeImage, uploadDraftImage } = require("../../utils/images");
+
+function randomKey(prefix) {
+  let value = "";
+  while (value.length < 28) value += Math.random().toString(36).slice(2);
+  return `${prefix}_${value.slice(0, 28)}`;
+}
+
+function chooseMedia(count) {
+  return new Promise((resolve, reject) => {
+    wx.chooseMedia({ count, mediaType: ["image"], sourceType: ["album", "camera"], success: resolve, fail: reject });
+  });
+}
+
+Page({
+  data: {
+    assignmentId: 0,
+    assignment: null,
+    answers: {},
+    images: [],
+    submittedImages: [],
+    draftId: "",
+    completionKey: "",
+    loading: true,
+    submitting: false,
+    error: "",
+  },
+  onLoad(options) {
+    const assignmentId = Number(options.id);
+    if (!Number.isInteger(assignmentId) || assignmentId <= 0) {
+      this.setData({ loading: false, error: "作业编号无效" });
+      return;
+    }
+    this.setData({ assignmentId });
+    this.load();
+  },
+  async load() {
+    this.setData({ loading: true, error: "" });
+    try {
+      const result = await getApp().globalData.api.request({ path: "/api/assignments" });
+      const assignment = (result.assignments || []).find((item) => item.id === this.data.assignmentId);
+      if (!assignment) throw new Error("作业不存在或已撤回");
+      const answers = {};
+      for (const item of (assignment.submission && assignment.submission.answers) || []) {
+        answers[item.questionId] = item.answer;
+      }
+      this.setData({
+        assignment: { ...assignment, dueText: formatBeijingTime(assignment.dueAt) },
+        answers,
+      });
+      if (assignment.submission) await this.loadSubmittedThumbnails(assignment.submission.id);
+    } catch (error) {
+      this.setData({ error: error.message });
+    } finally {
+      this.setData({ loading: false });
+    }
+  },
+  async loadSubmittedThumbnails(submissionId) {
+    try {
+      const result = await getApp().globalData.api.request({
+        path: `/api/submissions/${submissionId}/image-links?kind=thumbnail`,
+      });
+      this.setData({ submittedImages: result.images || [] });
+    } catch (_) {
+      this.setData({ submittedImages: [] });
+    }
+  },
+  updateAnswer(event) {
+    const questionId = event.currentTarget.dataset.id;
+    this.setData({ answers: { ...this.data.answers, [questionId]: event.detail.value }, error: "" });
+  },
+  answerCount(event) {
+    return answerLength(this.data.answers[event.currentTarget.dataset.id] || "");
+  },
+  async chooseImages() {
+    this.setData({ error: "" });
+    try {
+      const result = await chooseMedia(12 - this.data.images.length);
+      const selected = (result.tempFiles || []).map((file) => ({
+        tempFilePath: file.tempFilePath,
+        size: file.size || 0,
+        uploadKey: randomKey("upload"),
+        status: "waiting",
+        serverImageId: null,
+        error: "",
+      }));
+      const images = addImages(this.data.images, selected);
+      this.setData({ images });
+      await this.startUploads();
+    } catch (error) {
+      if (!String(error.errMsg || "").includes("cancel")) this.setData({ error: error.message || "选择图片失败" });
+    }
+  },
+  async ensureDraft() {
+    if (this.data.draftId) return this.data.draftId;
+    const result = await getApp().globalData.api.request({
+      path: "/api/submission-drafts",
+      method: "POST",
+      data: { assignmentId: this.data.assignmentId },
+      header: { "content-type": "application/json" },
+    });
+    this.setData({ draftId: result.draft.id });
+    return result.draft.id;
+  },
+  setImage(index, values) {
+    const images = this.data.images.map((item, itemIndex) => itemIndex === index ? { ...item, ...values } : item);
+    this.setData({ images });
+  },
+  async startUploads() {
+    if (!this.data.images.some((item) => item.status === "waiting" || item.status === "error")) return;
+    let draftId;
+    try {
+      draftId = await this.ensureDraft();
+    } catch (error) {
+      this.setData({ error: error.message });
+      return;
+    }
+    const { apiBaseUrl, session } = getApp().globalData;
+    for (let index = 0; index < this.data.images.length; index += 1) {
+      const item = this.data.images[index];
+      if (item.status !== "waiting" && item.status !== "error") continue;
+      this.setImage(index, { status: "uploading", error: "" });
+      try {
+        const stored = await uploadDraftImage({ wx, baseUrl: apiBaseUrl, session, draftId, item: { ...item, position: index } });
+        this.setImage(index, { status: "success", serverImageId: stored.id });
+      } catch (error) {
+        if (error.status === 401) {
+          session.clear();
+          wx.reLaunch({ url: "/pages/login/login" });
+          return;
+        }
+        this.setImage(index, { status: "error", error: error.message || "上传失败" });
+      }
+    }
+  },
+  retryImage(event) {
+    const index = event.currentTarget.dataset.index;
+    this.setImage(index, { status: "waiting", error: "" });
+    return this.startUploads();
+  },
+  async removeImage(event) {
+    const index = event.currentTarget.dataset.index;
+    const remaining = removeImage(this.data.images, index);
+    if (!this.data.draftId) {
+      this.setData({ images: remaining });
+      return;
+    }
+    try {
+      await getApp().globalData.api.request({
+        path: `/api/submission-drafts/${this.data.draftId}`,
+        method: "DELETE",
+      });
+      this.setData({
+        draftId: "",
+        images: remaining.map((item) => ({ ...item, status: "waiting", serverImageId: null })),
+      });
+      await this.startUploads();
+    } catch (error) {
+      this.setData({ error: error.message });
+    }
+  },
+  canSubmit() {
+    return !this.data.submitting
+      && this.data.images.length > 0
+      && this.data.images.every((item) => item.status === "success");
+  },
+  async submitAssignment() {
+    if (!this.canSubmit()) {
+      this.setData({ error: "请等待全部图片上传完成" });
+      return;
+    }
+    let answers;
+    try {
+      answers = validateAnswers(this.data.assignment.questions || [], this.data.answers);
+    } catch (error) {
+      this.setData({ error: error.message });
+      return;
+    }
+    const completionKey = this.data.completionKey || randomKey("complete");
+    this.setData({ submitting: true, completionKey, error: "" });
+    try {
+      await getApp().globalData.api.request({
+        path: `/api/submission-drafts/${this.data.draftId}/complete`,
+        method: "POST",
+        data: { completionKey, answers },
+        header: { "content-type": "application/json" },
+      });
+      wx.showToast({ title: "作业已提交", icon: "success" });
+      this.setData({ images: [], draftId: "", completionKey: "" });
+      await this.load();
+    } catch (error) {
+      this.setData({ error: error.message });
+    } finally {
+      this.setData({ submitting: false });
+    }
+  },
+  async previewSubmitted(event) {
+    const submission = this.data.assignment && this.data.assignment.submission;
+    if (!submission) return;
+    try {
+      const result = await getApp().globalData.api.request({
+        path: `/api/submissions/${submission.id}/image-links?kind=original`,
+      });
+      const urls = (result.images || []).map((item) => item.url);
+      wx.previewImage({ current: urls[event.currentTarget.dataset.index] || urls[0], urls });
+    } catch (error) {
+      this.setData({ error: error.message });
+    }
+  },
+});

@@ -1,0 +1,5 @@
+<view class="empty">
+  <view class="mark">✓</view>
+  <view class="title">{{title || '这里暂时没有内容'}}</view>
+  <view class="description" wx:if="{{description}}">{{description}}</view>
+</view>

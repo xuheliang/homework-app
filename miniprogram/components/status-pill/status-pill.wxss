@@ -1,0 +1,5 @@
+.pill { display: inline-flex; align-items: center; min-height: 44rpx; padding: 0 18rpx; border-radius: 999rpx; font-size: 23rpx; font-weight: 650; }
+.blue { background: #dff5f7; color: #087ea4; }
+.green { background: #e4f6ec; color: #217a4b; }
+.orange { background: #fff1dc; color: #a95b0d; }
+.red { background: #ffeaec; color: #b63846; }

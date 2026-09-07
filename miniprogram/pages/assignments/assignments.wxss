@@ -1,0 +1,17 @@
+.hero { display: flex; justify-content: space-between; align-items: center; padding: 16rpx 4rpx 32rpx; }
+.hello { color: #103845; font-size: 44rpx; font-weight: 760; }
+.sub { margin-top: 8rpx; font-size: 25rpx; }
+.notice { position: relative; min-width: 100rpx; min-height: 70rpx; line-height: 70rpx; text-align: center; border-radius: 20rpx; background: #dff5f7; color: #087ea4; font-weight: 650; }
+.badge { position: absolute; right: -8rpx; top: -8rpx; min-width: 34rpx; height: 34rpx; padding: 0 6rpx; line-height: 34rpx; border-radius: 20rpx; background: #ef5a5a; color: #fff; font-size: 20rpx; }
+.filters { display: flex; gap: 10rpx; padding: 8rpx; border-radius: 22rpx; background: #e5f3f6; }
+.filter { flex: 1; min-height: 72rpx; line-height: 72rpx; text-align: center; border-radius: 16rpx; color: #587580; font-size: 26rpx; }
+.filter.active { background: #fff; color: #087ea4; box-shadow: 0 6rpx 18rpx rgba(8, 90, 115, .1); font-weight: 700; }
+.list { margin-top: 24rpx; }
+.assignment { margin-bottom: 20rpx; padding: 28rpx; }
+.card-top { display: flex; justify-content: space-between; align-items: center; }
+.arrow { color: #87a3ad; font-size: 48rpx; line-height: 40rpx; }
+.content { margin-top: 22rpx; font-size: 32rpx; font-weight: 650; line-height: 1.55; }
+.meta { display: flex; justify-content: space-between; margin-top: 22rpx; color: #66838f; font-size: 23rpx; }
+.feedback { margin-top: 20rpx; padding-top: 18rpx; border-top: 1rpx solid #e7f1f3; color: #a95b0d; font-size: 24rpx; }
+.error { margin: 22rpx 8rpx; }.retry { margin-left: 12rpx; color: #087ea4; }
+.skeleton { height: 240rpx; margin-top: 24rpx; background: linear-gradient(100deg, #eef6f8 20%, #fff 45%, #eef6f8 70%); }

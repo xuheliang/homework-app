@@ -1,0 +1,27 @@
+<view class="page-shell safe-bottom">
+  <view class="hero">
+    <view><view class="hello">{{name}}，你好</view><view class="muted sub">今天也把作业稳稳完成</view></view>
+    <view class="notice" bindtap="openReminders"><text>提醒</text><text class="badge" wx:if="{{unreadCount}}">{{unreadCount}}</text></view>
+  </view>
+  <view class="filters">
+    <view class="filter {{activeFilter === 'pending' ? 'active' : ''}}" data-filter="pending" bindtap="changeFilter">待完成 <text>{{groups.pending.length}}</text></view>
+    <view class="filter {{activeFilter === 'submitted' ? 'active' : ''}}" data-filter="submitted" bindtap="changeFilter">已提交 <text>{{groups.submitted.length}}</text></view>
+    <view class="filter {{activeFilter === 'overdue' ? 'active' : ''}}" data-filter="overdue" bindtap="changeFilter">已逾期 <text>{{groups.overdue.length}}</text></view>
+  </view>
+  <view class="error-text error" wx:if="{{error}}">{{error}} <text class="retry" bindtap="load">重新加载</text></view>
+  <view class="skeleton card" wx:if="{{loading && !visibleAssignments.length}}"></view>
+  <empty-state wx:elif="{{!visibleAssignments.length}}" title="这一栏暂时是空的" description="下拉页面可以刷新最新作业" />
+  <view wx:else class="list">
+    <view class="assignment card" wx:for="{{visibleAssignments}}" wx:key="id" data-id="{{item.id}}" bindtap="openAssignment">
+      <view class="card-top">
+        <status-pill wx:if="{{activeFilter === 'pending'}}" label="待完成" tone="blue" />
+        <status-pill wx:elif="{{activeFilter === 'submitted'}}" label="已提交" tone="green" />
+        <status-pill wx:else label="可补交" tone="red" />
+        <text class="arrow">›</text>
+      </view>
+      <view class="content">{{item.content}}</view>
+      <view class="meta"><text>截止 {{item.dueText}}</text><text>{{item.questions.length || 0}} 道简答题</text></view>
+      <view class="feedback" wx:if="{{item.submission && item.submission.feedback}}">老师已有批注{{item.feedbackStale ? ' · 针对上一次提交' : ''}}</view>
+    </view>
+  </view>
+</view>

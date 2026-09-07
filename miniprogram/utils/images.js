@@ -16,7 +16,17 @@ function removeImage(current, index) {
 }
 
 function encode(value) {
-  return new TextEncoder().encode(value);
+  const escaped = encodeURIComponent(value);
+  const bytes = [];
+  for (let index = 0; index < escaped.length; index += 1) {
+    if (escaped[index] === "%") {
+      bytes.push(Number.parseInt(escaped.slice(index + 1, index + 3), 16));
+      index += 2;
+    } else {
+      bytes.push(escaped.charCodeAt(index));
+    }
+  }
+  return new Uint8Array(bytes);
 }
 
 function join(parts) {

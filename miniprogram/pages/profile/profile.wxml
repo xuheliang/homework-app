@@ -1,0 +1,16 @@
+<view class="page-shell safe-bottom">
+  <view class="identity card">
+    <view class="avatar">{{user.name ? user.name.slice(0, 1) : '同'}}</view>
+    <view><view class="name">{{user.name || '同学'}}</view><view class="muted role">学生账号</view></view>
+  </view>
+  <view class="password-card card">
+    <view class="section-title">修改密码</view>
+    <view class="muted note">不强制修改；需要时可设置 6～8 位字母、数字或符号</view>
+    <input class="field input" password placeholder="当前密码" value="{{currentPassword}}" data-field="currentPassword" bindinput="updateField" />
+    <input class="field input" password placeholder="新密码" value="{{newPassword}}" data-field="newPassword" bindinput="updateField" maxlength="8" />
+    <input class="field input" password placeholder="再次输入新密码" value="{{confirmation}}" data-field="confirmation" bindinput="updateField" maxlength="8" />
+    <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+    <button class="button-primary save" loading="{{loading}}" disabled="{{loading}}" bindtap="changePassword">保存新密码</button>
+  </view>
+  <button class="button-quiet logout" bindtap="logout">退出登录</button>
+</view>
