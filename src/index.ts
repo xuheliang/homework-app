@@ -1155,13 +1155,12 @@ async function abandonSubmissionDraftRequest(
 ): Promise<Response> {
   requireMutationSource(request);
   const { session, draftId } = await requireOwnedActiveDraft(request, env, draftIdText);
-  const keys = await abandonSubmissionDraft(env.DB, {
+  await abandonSubmissionDraft(env.DB, {
     draftId,
     studentId: session.studentId!,
     abandonedAt: Date.now(),
   });
   await flushImageDeletionQueueBestEffort(env);
-  if (keys.length > 0) await flushImageDeletionQueueBestEffort(env);
   return new Response(null, { status: 204 });
 }
 

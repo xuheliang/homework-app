@@ -3,6 +3,7 @@ const { validatePasswordChange } = require("../../utils/forms");
 Page({
   data: {
     user: null,
+    initial: "同",
     currentPassword: "",
     newPassword: "",
     confirmation: "",
@@ -10,7 +11,8 @@ Page({
     error: "",
   },
   onShow() {
-    this.setData({ user: getApp().globalData.session.user() });
+    const user = getApp().globalData.session.user();
+    this.setData({ user, initial: user && user.name ? Array.from(user.name)[0] : "同" });
   },
   updateField(event) {
     this.setData({ [event.currentTarget.dataset.field]: event.detail.value, error: "" });

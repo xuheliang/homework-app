@@ -1,6 +1,6 @@
 <view class="page-shell safe-bottom">
   <view class="identity card">
-    <view class="avatar">{{user.name ? user.name.slice(0, 1) : '同'}}</view>
+    <view class="avatar">{{initial}}</view>
     <view><view class="name">{{user.name || '同学'}}</view><view class="muted role">学生账号</view></view>
   </view>
   <view class="password-card card">

@@ -42,12 +42,23 @@ Page({
       const result = await getApp().globalData.api.request({ path: "/api/assignments" });
       const assignment = (result.assignments || []).find((item) => item.id === this.data.assignmentId);
       if (!assignment) throw new Error("作业不存在或已撤回");
+      const questionComments = assignment.submission && assignment.submission.feedback
+        ? assignment.submission.feedback.questionComments || []
+        : [];
+      const displayAssignment = {
+        ...assignment,
+        dueText: formatBeijingTime(assignment.dueAt),
+        questions: (assignment.questions || []).map((question) => ({
+          ...question,
+          feedbackComment: (questionComments.find((comment) => comment.questionId === question.id) || {}).comment || "",
+        })),
+      };
       const answers = {};
       for (const item of (assignment.submission && assignment.submission.answers) || []) {
         answers[item.questionId] = item.answer;
       }
       this.setData({
-        assignment: { ...assignment, dueText: formatBeijingTime(assignment.dueAt) },
+        assignment: displayAssignment,
         answers,
       });
       if (assignment.submission) await this.loadSubmittedThumbnails(assignment.submission.id);
