@@ -602,7 +602,7 @@ describe("admin submission status and review pages", () => {
     };
   }
 
-  it("lists submission status with filters and only opens reviews for submissions", async () => {
+  it("lists submission status with tappable stat filters and only opens reviews for submissions", async () => {
     const api = reviewApi();
     const page = registerPage("admin/status/status.js", {
       globalData: { api, session: adminSession() },
@@ -620,8 +620,12 @@ describe("admin submission status and review pages", () => {
       classLabel: "发布时未分班",
     }));
 
+    page.changeFilter({ currentTarget: { dataset: { filter: "submitted" } } });
+    expect(page.data.visibleStudents.map((student) => student.id)).toEqual([11]);
     page.changeFilter({ currentTarget: { dataset: { filter: "missing" } } });
     expect(page.data.visibleStudents.map((student) => student.id)).toEqual([12]);
+    page.changeFilter({ currentTarget: { dataset: { filter: "all" } } });
+    expect(page.data.visibleStudents.map((student) => student.id)).toEqual([11, 12]);
 
     page.openReview({ currentTarget: { dataset: { id: 12 } } });
     expect(globalThis.wx.navigateTo).not.toHaveBeenCalled();

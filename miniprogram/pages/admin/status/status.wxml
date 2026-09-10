@@ -5,24 +5,35 @@
     <view class="content">{{assignment.content}}</view>
     <view class="meta muted">截止 {{assignment.dueText}}（北京时间）</view>
     <view class="stats">
-      <view class="stat">
+      <view
+        class="stat stat-all {{filter === 'all' ? 'active' : ''}}"
+        hover-class="stat-pressed"
+        data-filter="all"
+        bindtap="changeFilter"
+      >
         <text class="stat-num">{{summary.total}}</text>
         <text class="stat-label muted">全部</text>
       </view>
-      <view class="stat">
+      <view
+        class="stat stat-submitted {{filter === 'submitted' ? 'active' : ''}}"
+        hover-class="stat-pressed"
+        data-filter="submitted"
+        bindtap="changeFilter"
+      >
         <text class="stat-num good">{{summary.submitted}}</text>
         <text class="stat-label muted">已交</text>
       </view>
-      <view class="stat">
+      <view
+        class="stat stat-missing {{filter === 'missing' ? 'active' : ''}}"
+        hover-class="stat-pressed"
+        data-filter="missing"
+        bindtap="changeFilter"
+      >
         <text class="stat-num bad">{{summary.missing}}</text>
         <text class="stat-label muted">未交</text>
       </view>
     </view>
-    <view class="filters">
-      <view class="filter {{filter === 'all' ? 'active' : ''}}" data-filter="all" bindtap="changeFilter">全部</view>
-      <view class="filter {{filter === 'submitted' ? 'active' : ''}}" data-filter="submitted" bindtap="changeFilter">已交</view>
-      <view class="filter {{filter === 'missing' ? 'active' : ''}}" data-filter="missing" bindtap="changeFilter">未交</view>
-    </view>
+    <view class="filter-hint muted">点按数字，切换显示对应学生</view>
   </view>
 
   <view
