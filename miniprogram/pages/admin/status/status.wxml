@@ -39,15 +39,41 @@
   <view
     class="student-row card {{item.hasSubmission ? '' : 'quiet-row'}}"
     wx:for="{{visibleStudents}}"
+    wx:for-index="studentIndex"
     wx:key="id"
-    data-id="{{item.id}}"
-    bindtap="openReview"
   >
-    <view class="student-main">
-      <view class="student-name">{{item.name}}</view>
-      <view class="muted student-meta">{{item.classLabel}}{{item.submittedText ? ' · ' + item.submittedText : ''}}</view>
+    <view class="student-head" data-id="{{item.id}}" bindtap="toggleExpand">
+      <view class="student-main">
+        <view class="student-name">{{item.name}}</view>
+        <view class="muted student-meta">{{item.classLabel}}{{item.submittedText ? ' · ' + item.submittedText : ''}}</view>
+      </view>
+      <status-pill label="{{item.hasSubmission ? '已交' : '未交'}}" tone="{{item.hasSubmission ? 'green' : 'red'}}" />
+      <text wx:if="{{item.hasSubmission}}" class="chevron {{item.expanded ? 'up' : ''}}">⌄</text>
     </view>
-    <status-pill label="{{item.hasSubmission ? '已交' : '未交'}}" tone="{{item.hasSubmission ? 'green' : 'red'}}" />
+    <view class="submission-preview" wx:if="{{item.hasSubmission && item.expanded}}">
+      <view class="preview-grid" wx:if="{{item.thumbnails.length}}">
+        <image
+          class="preview-image"
+          wx:for="{{item.thumbnails}}"
+          wx:for-item="thumb"
+          wx:key="*this"
+          src="{{thumb}}"
+          mode="aspectFill"
+          data-student-index="{{studentIndex}}"
+          data-index="{{index}}"
+          bindtap="previewThumb"
+        />
+      </view>
+      <block wx:if="{{item.answersDisplay.length}}">
+        <view class="preview-answer" wx:for="{{item.answersDisplay}}" wx:for-item="ans" wx:key="id">
+          <view class="preview-prompt">{{index + 1}}. {{ans.prompt}}</view>
+          <view class="preview-text">{{ans.answer}}</view>
+        </view>
+      </block>
+      <view class="preview-actions">
+        <button class="review-btn" data-id="{{item.id}}" catchtap="openReview">去批注</button>
+      </view>
+    </view>
   </view>
 
   <empty-state wx:if="{{!loading && !visibleStudents.length && assignment}}" title="没有符合条件的学生" description="切换筛选条件试试" />

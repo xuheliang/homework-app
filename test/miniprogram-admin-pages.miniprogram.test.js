@@ -613,13 +613,29 @@ describe("admin submission status and review pages", () => {
 
     expect(page.data.students[0]).toEqual(expect.objectContaining({
       hasSubmission: true,
+      expanded: true,
       submittedText: "09月11日 12:00 · 迟交 · 第 2 次",
       classLabel: "一班",
     }));
+    expect(page.data.students[0].answersDisplay).toEqual([
+      { id: 31, prompt: "怎么想的？", answer: "列方程" },
+    ]);
+    expect(page.data.students[0].thumbnails).toEqual([
+      "wxfile://apisubmissionimages51thumbnail.jpg",
+      "https://signed.example/52.jpg",
+    ]);
     expect(page.data.students[1]).toEqual(expect.objectContaining({
       hasSubmission: false,
+      expanded: false,
       classLabel: "发布时未分班",
     }));
+
+    page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
+    expect(page.data.students[0].expanded).toBe(false);
+    page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
+    expect(page.data.students[0].expanded).toBe(true);
+    page.toggleExpand({ currentTarget: { dataset: { id: 12 } } });
+    expect(page.data.students[1].expanded).toBe(false);
 
     page.changeFilter({ currentTarget: { dataset: { filter: "submitted" } } });
     expect(page.data.visibleStudents.map((student) => student.id)).toEqual([11]);

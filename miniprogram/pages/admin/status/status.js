@@ -38,15 +38,26 @@ Page({
       const result = await api.request({
         path: `/api/admin/assignments/${this.data.assignmentId}/status`,
       });
+      const questions = (result.assignment && result.assignment.questions) || [];
       const students = (result.students || []).map((student) => {
         const submission = student.submission || null;
+        const answers = new Map(((submission && submission.answers) || []).map((item) => [item.questionId, item.answer]));
         return {
           ...student,
           hasSubmission: Boolean(submission),
+          expanded: Boolean(submission),
           submittedText: submission
             ? `${formatBeijingTime(submission.submittedAt)} · ${submission.isLate ? "迟交" : "按时"} · 第 ${submission.version} 次`
             : "",
           classLabel: student.className || "发布时未分班",
+          thumbnails: [],
+          answersDisplay: submission
+            ? questions.map((question) => ({
+                id: question.id,
+                prompt: question.prompt,
+                answer: answers.has(question.id) ? answers.get(question.id) : "（未作答）",
+              }))
+            : [],
         };
       });
       this.setData({
@@ -59,9 +70,50 @@ Page({
         loading: false,
       });
       this.applyFilter();
+      await this.loadSubmissionPreviews(students);
     } catch (error) {
       this.setData({ loading: false, error: error.message });
     }
+  },
+
+  async loadSubmissionPreviews(students) {
+    const { api } = getApp().globalData;
+    await Promise.all(students.filter((student) => student.hasSubmission).map(async (student) => {
+      try {
+        const result = await api.request({
+          path: `/api/submissions/${student.submission.id}/image-links?kind=thumbnail`,
+        });
+        student.thumbnails = await Promise.all((result.images || []).map(async (item) => {
+          if (!String(item.url || "").startsWith("/api/")) return item.url;
+          return api.downloadImage({
+            path: item.url,
+            cacheKey: `submission-${student.submission.id}-${item.imageId}-thumbnail`,
+          });
+        }));
+      } catch (_) {
+        student.thumbnails = [];
+      }
+    }));
+    this.setData({ students: [...students] });
+    this.applyFilter();
+  },
+
+  toggleExpand(event) {
+    const studentId = Number(event.currentTarget.dataset.id);
+    const students = this.data.students.map((student) => (
+      student.id === studentId && student.hasSubmission
+        ? { ...student, expanded: !student.expanded }
+        : student
+    ));
+    this.setData({ students });
+    this.applyFilter();
+  },
+
+  previewThumb(event) {
+    const { studentIndex, index } = event.currentTarget.dataset;
+    const student = this.data.visibleStudents[Number(studentIndex)];
+    if (!student || !student.thumbnails.length) return;
+    wx.previewImage({ current: student.thumbnails[Number(index)] || student.thumbnails[0], urls: student.thumbnails });
   },
 
   applyFilter() {
