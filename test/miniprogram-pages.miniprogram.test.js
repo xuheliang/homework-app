@@ -88,7 +88,7 @@ describe("student mini program page controllers", () => {
     expect(wx.navigateTo).toHaveBeenCalledWith({ url: "/pages/assignment-detail/assignment-detail?id=7" });
   });
 
-  it("validates and submits an optional student password change", async () => {
+  it("requires a security question on the first password change and submits it", async () => {
     const api = { request: vi.fn().mockResolvedValue(null) };
     const page = registerPage("profile/profile.js", {
       globalData: { api, session: { user: () => ({ name: "张三" }), clear: vi.fn() } },
@@ -97,12 +97,49 @@ describe("student mini program page controllers", () => {
 
     await page.changePassword();
 
+    expect(page.data.error).toBe("请填写密保答案");
+    expect(api.request).not.toHaveBeenCalled();
+
+    page.setData({ securityAnswer: " 王美丽 " });
+    await page.changePassword();
+
     expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
       path: "/api/me/password",
       method: "PATCH",
-      data: { currentPassword: "1234", newPassword: "abc#12" },
+      data: {
+        currentPassword: "1234",
+        newPassword: "abc#12",
+        securityQuestion: { questionId: 1, answer: "王美丽" },
+      },
     }));
     expect(page.data.currentPassword).toBe("");
+    expect(page.data.securityQuestion).toEqual({ id: 1, label: "爸爸的名字" });
+  });
+
+  it("keeps an existing security question unless the student replaces it", async () => {
+    const api = { request: vi.fn().mockResolvedValue(null) };
+    const page = registerPage("profile/profile.js", {
+      globalData: { api, session: { user: () => null } },
+    });
+    page.applyUser({ name: "张三", securityQuestion: { id: 2, label: "妈妈的名字" } });
+    page.setData({ currentPassword: "1234", newPassword: "abc#12", confirmation: "abc#12" });
+
+    await page.changePassword();
+
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      data: { currentPassword: "1234", newPassword: "abc#12" },
+    }));
+
+    page.setData({ currentPassword: "abc#12", newPassword: "def456", confirmation: "def456", questionIndex: 2, securityAnswer: "新答案" });
+    await page.changePassword();
+
+    expect(api.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: {
+        currentPassword: "abc#12",
+        newPassword: "def456",
+        securityQuestion: { questionId: 2, answer: "新答案" },
+      },
+    }));
   });
 
   it("keeps the detail submit button locked during upload and rejects more than twelve images", async () => {
@@ -121,6 +158,51 @@ describe("student mini program page controllers", () => {
     expect(page.data.error).toBe("最多选择 12 张图片");
     page.setData({ images: [{ status: "uploading" }], submitting: false });
     expect(page.canSubmit()).toBe(false);
+  });
+
+  it("runs the two-step password reset and lands on the success state", async () => {
+    const api = { request: vi.fn().mockResolvedValue({
+      hasSecurityQuestion: true,
+      question: { id: 1, label: "爸爸的名字" },
+    }) };
+    const page = registerPage("reset-password/reset-password.js", { globalData: { api } });
+    page.setData({ name: " zhangsan " });
+
+    await page.lookupQuestion();
+
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/password-reset/question",
+      method: "POST",
+      data: { name: "zhangsan" },
+      auth: false,
+    }));
+    expect(page.data.step).toBe(2);
+    expect(page.data.questionLabel).toBe("爸爸的名字");
+
+    page.setData({ answer: " 王大锤 " });
+    await page.confirmReset();
+
+    expect(api.request).toHaveBeenLastCalledWith(expect.objectContaining({
+      path: "/api/password-reset/confirm",
+      method: "POST",
+      data: { name: "zhangsan", answer: "王大锤" },
+      auth: false,
+    }));
+    expect(page.data.step).toBe(3);
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+    page.backToLogin();
+    expect(wx.navigateBack).toHaveBeenCalled();
+  });
+
+  it("closes the reset flow when the student has no security question", async () => {
+    const api = { request: vi.fn().mockResolvedValue({ hasSecurityQuestion: false }) };
+    const page = registerPage("reset-password/reset-password.js", { globalData: { api } });
+    page.setData({ name: "zhangsan" });
+
+    await page.lookupQuestion();
+
+    expect(page.data.step).toBe(1);
+    expect(page.data.error).toBe("未设置密保问题，请联系老师重置");
   });
 
   it("materializes protected submitted thumbnails before rendering them", async () => {

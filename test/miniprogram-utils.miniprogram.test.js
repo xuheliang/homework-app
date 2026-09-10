@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { createSessionStore } from "../miniprogram/utils/session.js";
 import { createApiClient, normalizeApiError } from "../miniprogram/utils/request.js";
 import { formatBeijingTime, groupAssignments } from "../miniprogram/utils/assignments.js";
-import { answerLength, validateAnswers, validatePasswordChange } from "../miniprogram/utils/forms.js";
+import {
+  answerLength,
+  normalizeSecurityAnswer,
+  validateAnswers,
+  validatePasswordChange,
+  validateSecurityAnswer,
+} from "../miniprogram/utils/forms.js";
 import { addImages, buildMultipart, MAX_IMAGES } from "../miniprogram/utils/images.js";
 
 function fakeWx(initial = {}) {
@@ -105,6 +111,15 @@ describe("mini program assignment and form utilities", () => {
     });
     expect(() => validatePasswordChange("1234", "abc#12", "abc#13"))
       .toThrow("两次输入的新密码不一致");
+  });
+
+  it("normalizes and validates security answers", () => {
+    expect(normalizeSecurityAnswer("  Wang  San ")).toBe("wang san");
+    expect(validateSecurityAnswer(" 王美丽 ")).toBe("王美丽");
+    expect(validateSecurityAnswer("A🙂中")).toBe("a🙂中");
+    expect(() => validateSecurityAnswer("   ")).toThrow("请填写密保答案");
+    expect(() => validateSecurityAnswer("一二三四五六七八九十一二三四五六七八九十一"))
+      .toThrow("密保答案应为 1 至 20 个字符");
   });
 });
 

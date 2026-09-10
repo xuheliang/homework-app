@@ -7,6 +7,9 @@ Page({
   updateField(event) {
     this.setData({ [event.currentTarget.dataset.field]: event.detail.value, error: "" });
   },
+  goForgotPassword() {
+    wx.navigateTo({ url: "/pages/reset-password/reset-password" });
+  },
   async submit() {
     const name = this.data.name.trim();
     if (!name || !this.data.password) {

@@ -13,4 +13,5 @@
 .input { margin-top: 20rpx; }
 .error { margin-top: 18rpx; font-size: 25rpx; }
 .submit { margin-top: 30rpx; }
+.forgot-tip { margin-top: 20rpx; text-align: center; color: #087ea4; font-size: 26rpx; font-weight: 650; }
 .default-tip { margin-top: 24rpx; text-align: center; color: #78939d; font-size: 23rpx; line-height: 1.6; }

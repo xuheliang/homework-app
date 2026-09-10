@@ -30,6 +30,7 @@
         <button class="button button-primary button-full" type="submit">
           <span>进入作业夹</span><span aria-hidden="true">→</span>
         </button>
+        <button id="forgot-password-link" class="text-button forgot-password-link" type="button">忘记密码？</button>
         <p class="form-hint">学生账号由老师添加，初始密码为 1234；老师使用管理员密码。</p>
       </form>
       <p id="logout-pending" class="logout-pending" role="status" aria-live="polite" hidden>正在退出…</p>
@@ -263,9 +264,54 @@
         <small class="password-rule">6–8 个字符，可使用字母、数字和符号，不能包含空格。</small>
         <label for="confirm-password">再次输入新密码</label>
         <input id="confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" maxlength="8" required />
+        <div id="security-question-group">
+          <p id="security-question-title" class="form-hint">设置密保问题</p>
+          <small id="security-question-note" class="password-rule">首次修改密码必须设置密保问题，忘记密码时可用它自助找回。</small>
+          <label for="security-question-select">密保问题</label>
+          <select id="security-question-select" name="securityQuestionId">
+            <option id="security-question-keep-option" value="">保持现有密保问题</option>
+            <option value="1">爸爸的名字</option>
+            <option value="2">妈妈的名字</option>
+          </select>
+          <div id="security-answer-group">
+            <label for="security-answer">密保答案</label>
+            <input id="security-answer" name="securityAnswer" autocomplete="off" maxlength="40" placeholder="设置后可在忘记密码时自助重置" />
+            <small class="password-rule">密保答案为 1 至 20 个字符，忽略大小写与首尾空格。</small>
+          </div>
+        </div>
+        <p id="password-form-error" class="form-error" role="alert" hidden></p>
         <div class="dialog-actions">
           <button id="cancel-password-change" class="button" type="button">取消</button>
           <button class="button button-primary" type="submit">保存新密码</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="password-reset-dialog" class="password-dialog" aria-labelledby="password-reset-dialog-title">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">ACCOUNT RECOVERY</p>
+          <h3 id="password-reset-dialog-title">重置登录密码</h3>
+        </div>
+        <button id="close-password-reset-dialog" class="icon-button" type="button" aria-label="关闭重置密码">×</button>
+      </div>
+      <form id="password-reset-form" class="password-form">
+        <label for="reset-name">你的姓名</label>
+        <input id="reset-name" name="name" autocomplete="username" maxlength="30" required placeholder="请输入学生姓名" />
+        <p id="password-reset-form-error" class="form-error" role="alert" hidden></p>
+        <div id="reset-lookup-actions" class="dialog-actions">
+          <button id="cancel-password-reset" class="button" type="button">取消</button>
+          <button id="reset-lookup-button" class="button button-primary" type="submit">查看密保问题</button>
+        </div>
+        <div id="reset-question-section" hidden>
+          <p class="form-hint">密保问题：<strong id="reset-question-label"></strong></p>
+          <label for="reset-answer">密保答案</label>
+          <input id="reset-answer" name="answer" autocomplete="off" maxlength="40" required placeholder="输入你设置时的答案" />
+          <small class="password-rule">验证通过后，密码将重置为 1234。</small>
+          <div class="dialog-actions">
+            <button id="cancel-password-reset-confirm" class="button" type="button">取消</button>
+            <button id="reset-confirm-button" class="button button-primary" type="submit">重置密码</button>
+          </div>
         </div>
       </form>
     </dialog>

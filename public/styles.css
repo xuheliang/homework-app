@@ -524,9 +524,16 @@ label + input, label + textarea, #password-group { margin-bottom: 22px; }
 .password-dialog::backdrop { background: rgba(14, 30, 45, 0.66); backdrop-filter: blur(3px); }
 .password-form { padding: 24px; overflow-y: auto; }
 .password-form label:not(:first-child) { margin-top: 20px; }
-.password-form input { margin-bottom: 0; }
+.password-form input, .password-form select { margin-bottom: 0; }
 .password-rule { display: block; margin-top: 8px; color: var(--ink-soft); line-height: 1.5; }
+#security-question-group { margin-top: 20px; padding: 12px 14px; border: 1px dashed var(--line); }
+#security-question-group .form-hint { margin-top: 0; }
+#security-question-group.security-required { border-color: var(--ink); background: rgba(246, 200, 75, 0.3); }
+.form-error { margin-top: 13px; color: var(--red-deep); font-weight: 800; font-size: 0.9rem; }
 .dialog-actions { margin-top: 26px; display: flex; justify-content: flex-end; gap: 9px; }
+#reset-lookup-actions[hidden] { display: none; }
+#reset-question-section[hidden] { display: none; }
+.login-card .forgot-password-link { display: block; margin: 10px auto 0; font-size: 0.8rem; }
 
 .image-preview-dialog {
   width: 100vw;

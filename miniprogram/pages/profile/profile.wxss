@@ -4,4 +4,7 @@
 .password-card { margin-top: 24rpx; padding: 34rpx 30rpx; }
 .note { margin: 12rpx 0 26rpx; line-height: 1.6; font-size: 24rpx; }
 .input { margin-top: 18rpx; }.error { margin-top: 18rpx; font-size: 24rpx; }.save { margin-top: 28rpx; }
+.security-group { margin-top: 30rpx; padding-top: 24rpx; border-top: 2rpx dashed #dceef3; }
+.security-title { font-weight: 650; font-size: 28rpx; }
+.picker-value { margin-top: 18rpx; display: flex; align-items: center; color: #12313d; }
 .logout { margin-top: 28rpx; color: #a43e48; border-color: #ecc7cb; }

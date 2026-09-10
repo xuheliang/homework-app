@@ -47,7 +47,11 @@ describe("student password controls", () => {
       fetch: {
         configurable: true,
         value: async (path, options = {}) => {
-          if (path === "/api/me") return json({ user: { role: "student", name: "xiaoming" } });
+          if (path === "/api/me") {
+            return json({
+              user: { role: "student", name: "xiaoming", securityQuestion: { id: 1, label: "爸爸的名字" } },
+            });
+          }
           if (path === "/api/assignments") return json({ assignments: [] });
           if (path === "/api/me/password" && options.method === "PATCH") {
             changeCalls += 1;
@@ -82,6 +86,7 @@ describe("student password controls", () => {
     const dialog = window.document.querySelector("#password-dialog");
     const form = window.document.querySelector("#password-form");
     expect(dialog.open).toBe(true);
+    expect(window.document.querySelector("#security-question-keep-option")?.textContent).toBe("保持现有密保问题");
 
     form.elements.currentPassword.value = "1234";
     form.elements.newPassword.value = "abc123";
@@ -89,7 +94,8 @@ describe("student password controls", () => {
     form.dispatchEvent(new window.SubmitEvent("submit", { bubbles: true, cancelable: true }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(changeCalls).toBe(0);
-    expect(window.document.querySelector("#toast").textContent).toContain("两次输入");
+    expect(window.document.querySelector("#password-form-error").textContent).toContain("两次输入");
+    expect(window.document.querySelector("#password-form-error").hidden).toBe(false);
 
     changeRequest = deferred();
     form.elements.confirmPassword.value = "abc123";

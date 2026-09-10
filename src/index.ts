@@ -3,13 +3,18 @@ import {
   DEFAULT_STUDENT_PASSWORD,
   expiredSessionCookie,
   getSession,
+  hashSecurityAnswer,
   hashStudentPassword,
   isAllowedLoginName,
+  isAllowedSecurityAnswer,
   isAllowedStudentPassword,
   normalizeLoginName,
+  normalizeSecurityAnswer,
   passwordMatches,
   requireRole,
   requireSession,
+  securityAnswerMatches,
+  securityQuestionView,
   sessionCookie,
   studentPasswordMatches,
 } from "./auth";
@@ -92,6 +97,7 @@ import {
   saveSubmissionWithImages,
   saveSubmissionFeedback,
   resetStudentPassword,
+  resetStudentPasswordByAnswer,
   resolveAssignmentTargets,
   moveStudentToClass,
   renameClass,
@@ -100,6 +106,7 @@ import {
   studentImportPreview,
   studentCredentialsById,
   studentCredentialsByLogin,
+  studentSecurityQuestionByLogin,
   SubmissionNotEligibleError,
   SubmissionFeedbackTargetError,
   SubmissionDraftError,
@@ -199,14 +206,16 @@ async function login(request: Request, env: Env): Promise<Response> {
     : await studentPasswordMatches(body.password, student.passwordHash));
   if (!student || !passwordAccepted) throw new ApiError(401, "姓名或密码错误");
   const { token } = await createSession(env, "student", student.displayName, student.id);
+  const user = {
+    role: "student" as const,
+    name: student.displayName,
+    securityQuestion: securityQuestionView(student.securityQuestion),
+  };
   if (miniProgram) {
-    return json({
-      user: { role: "student", name: student.displayName },
-      sessionToken: token,
-    });
+    return json({ user, sessionToken: token });
   }
   return json(
-    { user: { role: "student", name: student.displayName } },
+    { user },
     200,
     { "set-cookie": sessionCookie(token) },
   );
@@ -219,6 +228,25 @@ async function studentPasswordAccepted(
   return passwordHash === null
     ? passwordMatches(password, DEFAULT_STUDENT_PASSWORD)
     : studentPasswordMatches(password, passwordHash);
+}
+
+function parseSecurityQuestionInput(
+  value: unknown,
+): { questionId: number; answer: string } | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ApiError(400, "请选择有效的密保问题");
+  }
+  const { questionId, answer } = value as Record<string, unknown>;
+  if (questionId !== 1 && questionId !== 2) {
+    throw new ApiError(400, "请选择有效的密保问题");
+  }
+  const normalized = normalizeSecurityAnswer(answer);
+  if (!normalized) throw new ApiError(400, "请填写密保答案");
+  if (!isAllowedSecurityAnswer(normalized)) {
+    throw new ApiError(400, "密保答案应为 1 至 20 个字符");
+  }
+  return { questionId, answer: normalized };
 }
 
 async function updateMyPassword(request: Request, env: Env): Promise<Response> {
@@ -236,15 +264,55 @@ async function updateMyPassword(request: Request, env: Env): Promise<Response> {
   if (body.newPassword === body.currentPassword) {
     throw new ApiError(400, "新密码不能与当前密码相同");
   }
+  const questionInput = parseSecurityQuestionInput(body.securityQuestion);
+  if (questionInput === undefined && credentials.securityQuestion === null) {
+    throw new ApiError(400, "请先设置密保问题和答案");
+  }
   const nextHash = await hashStudentPassword(body.newPassword);
+  const security = questionInput
+    ? { questionId: questionInput.questionId, answerHash: await hashSecurityAnswer(questionInput.answer) }
+    : null;
   const changed = await changeStudentPassword(
     env.DB,
     session.studentId!,
     credentials.passwordHash,
     nextHash,
     session.tokenHash,
+    security,
   );
   if (!changed) throw new ApiError(409, "密码已发生变化，请重新登录后再试");
+  return new Response(null, { status: 204 });
+}
+
+async function passwordResetQuestion(request: Request, env: Env): Promise<Response> {
+  const miniProgram = isMiniProgramRequest(request);
+  if (!miniProgram) requireSameOrigin(request);
+  const body = await readJsonObject(request);
+  const loginName = normalizeLoginName(body.name);
+  if (!isAllowedLoginName(loginName)) throw new ApiError(400, "姓名格式无效");
+  const record = await studentSecurityQuestionByLogin(env.DB, loginName);
+  if (!record) return json({ hasSecurityQuestion: false });
+  return json({
+    hasSecurityQuestion: true,
+    question: securityQuestionView(record.securityQuestion),
+  });
+}
+
+async function passwordResetConfirm(request: Request, env: Env): Promise<Response> {
+  const miniProgram = isMiniProgramRequest(request);
+  if (!miniProgram) requireSameOrigin(request);
+  const body = await readJsonObject(request);
+  const loginName = normalizeLoginName(body.name);
+  if (!isAllowedLoginName(loginName)) throw new ApiError(400, "姓名格式无效");
+  const answer = normalizeSecurityAnswer(body.answer);
+  if (!isAllowedSecurityAnswer(answer)) throw new ApiError(400, "密保答案不正确");
+  const record = await studentSecurityQuestionByLogin(env.DB, loginName);
+  if (!record) throw new ApiError(400, "未设置密保问题，请联系老师重置");
+  if (!(await securityAnswerMatches(answer, record.securityAnswerHash))) {
+    throw new ApiError(400, "密保答案不正确");
+  }
+  const reset = await resetStudentPasswordByAnswer(env.DB, record.studentId, record.securityAnswerHash);
+  if (!reset) throw new ApiError(400, "密保答案不正确");
   return new Response(null, { status: 204 });
 }
 
@@ -1395,10 +1463,23 @@ export async function handleRequest(
       }
       if (request.method === "GET" && url.pathname === "/api/me") {
         const session = requireSession(await getSession(request, env));
-        return json({ user: { role: session.role, name: session.name } });
+        let securityQuestion = null;
+        if (session.role === "student") {
+          const credentials = await studentCredentialsById(env.DB, session.studentId!);
+          securityQuestion = credentials
+            ? securityQuestionView(credentials.securityQuestion)
+            : null;
+        }
+        return json({ user: { role: session.role, name: session.name, securityQuestion } });
       }
       if (request.method === "PATCH" && url.pathname === "/api/me/password") {
         return await updateMyPassword(request, env);
+      }
+      if (request.method === "POST" && url.pathname === "/api/password-reset/question") {
+        return await passwordResetQuestion(request, env);
+      }
+      if (request.method === "POST" && url.pathname === "/api/password-reset/confirm") {
+        return await passwordResetConfirm(request, env);
       }
       if (request.method === "GET" && url.pathname === "/api/reminders") {
         return await listReminders(request, env);

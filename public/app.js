@@ -58,6 +58,8 @@ const loginControlTokens = createControlOperationTokens();
 const submissionLock = createSubmissionLock();
 const logoutLock = createAsyncLock();
 const passwordChangeLock = createAsyncLock();
+const passwordResetLock = createAsyncLock();
+const SECURITY_QUESTION_LABELS = { 1: "爸爸的名字", 2: "妈妈的名字" };
 const GALLERY_THUMBNAIL_QUERY = "kind=thumbnail";
 const GALLERY_ORIGINAL_QUERY = "kind=original";
 
@@ -108,6 +110,23 @@ function toast(message, isError = false) {
   element.hidden = false;
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { element.hidden = true; }, 3200);
+}
+
+// Modal 对话框处于浏览器 top layer，#toast 会被其背景遮挡，
+// 因此弹窗表单的校验/请求错误一律显示在表单内的 .form-error 行上。
+function showFormError(form, message) {
+  const element = form.querySelector(".form-error");
+  if (!element) return toast(message, true);
+  element.textContent = message;
+  element.hidden = false;
+}
+
+function clearFormError(form) {
+  const element = form.querySelector(".form-error");
+  if (element) {
+    element.textContent = "";
+    element.hidden = true;
+  }
 }
 
 function setBusy(button, busy) {
@@ -181,6 +200,7 @@ function startAuthTransition() {
   state.importPreview = null;
   state.cleanupPreview = null;
   if ($("#password-dialog")?.open) $("#password-dialog").close();
+  if ($("#password-reset-dialog")?.open) $("#password-reset-dialog").close();
   if ($("#import-preview-dialog")?.open) $("#import-preview-dialog").close();
   if ($("#status-dialog")?.open) $("#status-dialog").close();
   return authEpoch;
@@ -1592,9 +1612,39 @@ function closePasswordDialog() {
   if (dialog.open) dialog.close();
 }
 
+function toggleSecurityAnswerVisibility() {
+  const hasQuestion = Boolean(state.user?.securityQuestion);
+  const selected = Boolean($("#security-question-select").value);
+  $("#security-answer-group").hidden = hasQuestion && !selected;
+}
+
+function refreshSecurityQuestionControls() {
+  const hasQuestion = Boolean(state.user?.securityQuestion);
+  $("#security-question-title").textContent = hasQuestion
+    ? "更换密保问题（可选）"
+    : "设置密保问题（首次修改密码必须）";
+  $("#security-question-note").textContent = hasQuestion
+    ? "保持现有密保问题即可直接保存；如需更换，请另选问题并填写新答案。"
+    : "首次修改密码必须设置密保问题，忘记密码时可用它自助找回。";
+  $("#security-question-group").classList.toggle("security-required", !hasQuestion);
+  const select = $("#security-question-select");
+  // Safari 不会隐藏 option[hidden]，未设置密保时直接把"保持现有密保问题"从选项里移除。
+  if (hasQuestion) {
+    if (!securityQuestionKeepOption.isConnected) select.prepend(securityQuestionKeepOption);
+  } else {
+    securityQuestionKeepOption.remove();
+  }
+  select.value = hasQuestion ? "" : "1";
+  toggleSecurityAnswerVisibility();
+}
+
+const securityQuestionKeepOption = $("#security-question-keep-option");
+$("#security-question-select").addEventListener("change", toggleSecurityAnswerVisibility);
 $("#change-password-button").addEventListener("click", () => {
   const form = $("#password-form");
   form.reset();
+  clearFormError(form);
+  refreshSecurityQuestionControls();
   $("#password-dialog").showModal();
   $("#current-password").focus();
 });
@@ -1606,14 +1656,25 @@ $("#password-dialog").addEventListener("click", (event) => {
 $("#password-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
+  clearFormError(form);
   const currentPassword = form.elements.currentPassword.value;
   const newPassword = form.elements.newPassword.value;
   const confirmPassword = form.elements.confirmPassword.value;
   if (!/^[\x21-\x7E]{6,8}$/.test(newPassword)) {
-    return toast("新密码应为 6 至 8 个字母、数字或符号，不能包含空格", true);
+    return showFormError(form, "新密码应为 6 至 8 个字母、数字或符号，不能包含空格");
   }
-  if (newPassword !== confirmPassword) return toast("两次输入的新密码不一致", true);
-  if (newPassword === currentPassword) return toast("新密码不能与当前密码相同", true);
+  if (newPassword !== confirmPassword) return showFormError(form, "两次输入的新密码不一致");
+  if (newPassword === currentPassword) return showFormError(form, "新密码不能与当前密码相同");
+  const questionId = Number(form.elements.securityQuestionId.value);
+  const hasQuestion = Boolean(state.user?.securityQuestion);
+  const answerValue = form.elements.securityAnswer.value.trim().replace(/\s+/g, " ").toLocaleLowerCase("en-US");
+  let securityQuestion;
+  if (!hasQuestion || questionId) {
+    if (questionId !== 1 && questionId !== 2) return showFormError(form, "请选择密保问题");
+    if (!answerValue) return showFormError(form, "请填写密保答案");
+    if ([...answerValue].length > 20) return showFormError(form, "密保答案应为 1 至 20 个字符");
+    securityQuestion = { questionId, answer: answerValue };
+  }
   if (!passwordChangeLock.acquire()) return;
   const button = $("button[type=submit]", form);
   setBusy(button, true);
@@ -1621,15 +1682,85 @@ $("#password-form").addEventListener("submit", async (event) => {
     await api("/api/me/password", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ currentPassword, newPassword }),
+      body: JSON.stringify(
+        securityQuestion ? { currentPassword, newPassword, securityQuestion } : { currentPassword, newPassword },
+      ),
     });
+    if (securityQuestion) {
+      state.user = {
+        ...state.user,
+        securityQuestion: { id: questionId, label: SECURITY_QUESTION_LABELS[questionId] },
+      };
+    }
     form.reset();
     closePasswordDialog();
     toast("密码已修改，其他设备已退出登录");
   } catch (error) {
-    toast(error.message, true);
+    showFormError(form, error.message);
   } finally {
     passwordChangeLock.release();
+    setBusy(button, false);
+  }
+});
+
+function closePasswordResetDialog() {
+  const dialog = $("#password-reset-dialog");
+  if (dialog.open) dialog.close();
+}
+
+$("#forgot-password-link").addEventListener("click", () => {
+  const form = $("#password-reset-form");
+  form.reset();
+  clearFormError(form);
+  $("#reset-question-section").hidden = true;
+  $("#reset-lookup-actions").hidden = false;
+  $("#password-reset-dialog").showModal();
+  $("#reset-name").focus();
+});
+$("#close-password-reset-dialog").addEventListener("click", closePasswordResetDialog);
+$("#cancel-password-reset").addEventListener("click", closePasswordResetDialog);
+$("#cancel-password-reset-confirm").addEventListener("click", closePasswordResetDialog);
+$("#password-reset-dialog").addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) closePasswordResetDialog();
+});
+$("#password-reset-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  clearFormError(form);
+  const name = form.elements.name.value.trim();
+  const lookupStep = $("#reset-question-section").hidden;
+  if (!passwordResetLock.acquire()) return;
+  const button = lookupStep ? $("#reset-lookup-button") : $("#reset-confirm-button");
+  setBusy(button, true);
+  try {
+    if (lookupStep) {
+      const result = await api("/api/password-reset/question", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      if (!result.hasSecurityQuestion) {
+        showFormError(form, "未设置密保问题，请联系老师重置");
+        return;
+      }
+      $("#reset-question-label").textContent = result.question.label;
+      $("#reset-lookup-actions").hidden = true;
+      $("#reset-question-section").hidden = false;
+      $("#reset-answer").focus();
+    } else {
+      await api("/api/password-reset/confirm", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, answer: form.elements.answer.value }),
+      });
+      closePasswordResetDialog();
+      toast("密码已重置为 1234，请使用初始密码登录");
+      $("#login-name").focus();
+    }
+  } catch (error) {
+    showFormError(form, error.message);
+  } finally {
+    passwordResetLock.release();
     setBusy(button, false);
   }
 });

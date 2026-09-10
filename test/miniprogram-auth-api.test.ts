@@ -50,7 +50,7 @@ describe("mini program bearer sessions", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("set-cookie")).toBeNull();
     expect(await response.json()).toEqual({
-      user: { role: "student", name: "zhangsan" },
+      user: { role: "student", name: "zhangsan", securityQuestion: null },
       sessionToken: expect.stringMatching(/^[A-Za-z0-9_-]{40,}$/),
     });
   });
@@ -71,13 +71,17 @@ describe("mini program bearer sessions", () => {
     const me = await request("/api/me", { headers: authorization });
     expect(me.status).toBe(200);
     await expect(me.json()).resolves.toEqual({
-      user: { role: "student", name: "zhangsan" },
+      user: { role: "student", name: "zhangsan", securityQuestion: null },
     });
 
     const changed = await request("/api/me/password", {
       method: "PATCH",
       headers: { ...authorization, "content-type": "application/json" },
-      body: JSON.stringify({ currentPassword: "1234", newPassword: "abc#12" }),
+      body: JSON.stringify({
+        currentPassword: "1234",
+        newPassword: "abc#12",
+        securityQuestion: { questionId: 2, answer: "李四娘" },
+      }),
     });
     expect(changed.status).toBe(204);
 
@@ -128,7 +132,7 @@ describe("mini program bearer sessions", () => {
     expect(accepted.status).toBe(200);
     expect(accepted.headers.get("set-cookie")).toContain("hw_session=");
     expect(await accepted.json()).toEqual({
-      user: { role: "student", name: "zhangsan" },
+      user: { role: "student", name: "zhangsan", securityQuestion: null },
     });
   });
 });

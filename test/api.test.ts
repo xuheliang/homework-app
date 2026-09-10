@@ -264,7 +264,7 @@ describe("worker", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      user: { role: "student", name: "ZhangSan" },
+      user: { role: "student", name: "ZhangSan", securityQuestion: null },
     });
   });
 
@@ -300,7 +300,7 @@ describe("worker", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      user: { role: "admin", name: "zouzou" },
+      user: { role: "admin", name: "zouzou", securityQuestion: null },
     });
   });
 
@@ -357,7 +357,11 @@ describe("worker", () => {
     const changed = await api("/api/me/password", {
       method: "PATCH",
       headers: { cookie: currentCookie, "content-type": "application/json" },
-      body: JSON.stringify({ currentPassword: "1234", newPassword: "abc123" }),
+      body: JSON.stringify({
+        currentPassword: "1234",
+        newPassword: "abc123",
+        securityQuestion: { questionId: 1, answer: "王大锤" },
+      }),
     });
 
     expect(noOrigin.status).toBe(403);
@@ -394,7 +398,11 @@ describe("worker", () => {
     expect((await api("/api/me/password", {
       method: "PATCH",
       headers: { cookie: studentCookie, "content-type": "application/json" },
-      body: JSON.stringify({ currentPassword: "1234", newPassword: "new!234" }),
+      body: JSON.stringify({
+        currentPassword: "1234",
+        newPassword: "new!234",
+        securityQuestion: { questionId: 2, answer: "李四娘" },
+      }),
     })).status).toBe(204);
 
     const studentAttempt = await api(`/api/admin/students/${student.id}/reset-password`, {

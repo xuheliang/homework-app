@@ -40,6 +40,8 @@ describe("student password repository", () => {
       id: student!.id,
       displayName: "张三",
       passwordHash: null,
+      securityQuestion: null,
+      securityAnswerHash: null,
     });
     await expect(repository.changeStudentPassword(
       env.DB, student!.id, "stale", "next-hash", "current",
@@ -75,5 +77,65 @@ describe("student password repository", () => {
       "SELECT COUNT(*) AS count FROM sessions WHERE student_id = ?",
     ).bind(student!.id).first("count")).toBe(0);
     await expect(repository.resetStudentPassword(env.DB, 999999)).resolves.toBe(false);
+  });
+
+  it("writes the security question together with the password change", async () => {
+    const student = await env.DB.prepare(
+      `INSERT INTO students (login_name, display_name, active, created_at, password_hash)
+       VALUES ('wangwu', '王五', 1, ?, 'pw-hash') RETURNING id`,
+    ).bind(Date.now()).first<{ id: number }>();
+
+    await expect(repository.studentSecurityQuestionByLogin(env.DB, "wangwu")).resolves.toBeNull();
+    await expect(repository.changeStudentPassword(
+      env.DB, student!.id, "pw-hash", "next-hash", "current",
+      { questionId: 2, answerHash: "answer-hash" },
+    )).resolves.toBe(true);
+    await expect(repository.studentSecurityQuestionByLogin(env.DB, "wangwu")).resolves.toMatchObject({
+      studentId: student!.id,
+      securityQuestion: 2,
+      securityAnswerHash: "answer-hash",
+    });
+
+    await expect(repository.changeStudentPassword(
+      env.DB, student!.id, "next-hash", "later-hash", "current", null,
+    )).resolves.toBe(true);
+    await expect(repository.studentCredentialsById(env.DB, student!.id)).resolves.toMatchObject({
+      securityQuestion: 2,
+      securityAnswerHash: "answer-hash",
+    });
+  });
+
+  it("resets the password by answer hash and closes the verification race", async () => {
+    expect(repository.studentSecurityQuestionByLogin).toBeTypeOf("function");
+    expect(repository.resetStudentPasswordByAnswer).toBeTypeOf("function");
+    const student = await env.DB.prepare(
+      `INSERT INTO students (login_name, display_name, active, created_at, password_hash,
+         security_question, security_answer_hash)
+       VALUES ('zhaoliu', '赵六', 1, ?, 'pw-hash', 1, 'answer-hash') RETURNING id`,
+    ).bind(Date.now()).first<{ id: number }>();
+    await env.DB.batch(["current", "other"].map((tokenHash) => env.DB.prepare(
+      `INSERT INTO sessions (token_hash, role, subject_name, student_id, created_at, expires_at)
+       VALUES (?, 'student', '赵六', ?, ?, ?)`,
+    ).bind(tokenHash, student!.id, Date.now(), Date.now() + 60_000)));
+
+    await expect(repository.resetStudentPasswordByAnswer(
+      env.DB, student!.id, "stale-answer-hash",
+    )).resolves.toBe(false);
+    const sessions = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM sessions WHERE student_id = ?",
+    ).bind(student!.id).first("count");
+    expect(sessions).toBe(2);
+
+    await expect(repository.resetStudentPasswordByAnswer(
+      env.DB, student!.id, "answer-hash",
+    )).resolves.toBe(true);
+    await expect(repository.studentCredentialsById(env.DB, student!.id)).resolves.toMatchObject({
+      passwordHash: null,
+      securityQuestion: 1,
+      securityAnswerHash: "answer-hash",
+    });
+    expect(await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM sessions WHERE student_id = ?",
+    ).bind(student!.id).first("count")).toBe(0);
   });
 });

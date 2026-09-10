@@ -4,7 +4,8 @@
     "pages/reminders/reminders",
     "pages/profile/profile",
     "pages/login/login",
-    "pages/assignment-detail/assignment-detail"
+    "pages/assignment-detail/assignment-detail",
+    "pages/reset-password/reset-password"
   ],
   "window": {
     "navigationBarTitleText": "邹邹作业栏",

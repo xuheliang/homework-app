@@ -5,6 +5,7 @@ import envelopeSql from "../cloudbase/migrations/20260904002000_rpc_result_envel
 import passwordSql from "../cloudbase/migrations/20260905000000_student_passwords.sql?raw";
 import classroomSql from "../cloudbase/migrations/20260906000000_classroom_workflows.sql?raw";
 import draftSql from "../cloudbase/migrations/20260907000000_submission_drafts.sql?raw";
+import securityQuestionsSql from "../cloudbase/migrations/20260908000000_security_questions.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -142,6 +143,41 @@ describe("CloudBase classroom workflows migration", () => {
     }
     expect(classroomSql).toContain("homework_classroom_operation(p_operation, p_payload)");
     expect(classroomSql).toContain("'__homework_rpc_result'");
+  });
+});
+
+describe("CloudBase security questions migration", () => {
+  it("adds the security question columns with a pairing constraint", () => {
+    expect(securityQuestionsSql).toMatch(
+      /ADD COLUMN IF NOT EXISTS security_question INTEGER\s+CHECK\s*\(security_question IN \(1, 2\)\)/i,
+    );
+    expect(securityQuestionsSql).toContain("ADD COLUMN IF NOT EXISTS security_answer_hash TEXT");
+    expect(securityQuestionsSql)
+      .toContain("CHECK ((security_question IS NULL) = (security_answer_hash IS NULL))");
+  });
+
+  it("extends the password operations and whitelists the reset-by-answer flow", () => {
+    expect(securityQuestionsSql).toMatch(/CREATE OR REPLACE FUNCTION homework_password_operation/i);
+    for (const operation of [
+      "student_credentials_by_login",
+      "student_credentials_by_id",
+      "change_student_password",
+      "reset_student_password",
+      "student_security_question_by_login",
+      "reset_student_password_by_answer",
+    ]) {
+      expect(securityQuestionsSql).toContain(`WHEN '${operation}'`);
+    }
+    expect(securityQuestionsSql)
+      .toMatch(/password_hash IS NOT DISTINCT FROM \(p_payload->>'expectedHash'\)/);
+    expect(securityQuestionsSql)
+      .toMatch(/security_answer_hash IS NOT DISTINCT FROM \(p_payload->>'expectedAnswerHash'\)/);
+    expect(securityQuestionsSql)
+      .toMatch(/COALESCE\(\s*\(p_payload->>'securityQuestionId'\)::INTEGER/i);
+    expect(securityQuestionsSql)
+      .toMatch(/p_operation IN\s*\([\s\S]*'reset_student_password_by_answer'[\s\S]*\)/i);
+    expect(securityQuestionsSql).toMatch(/'__homework_rpc_result'/i);
+    expect(securityQuestionsSql).toMatch(/REVOKE ALL ON FUNCTION homework_password_operation\(TEXT, JSONB\)/i);
   });
 });
 

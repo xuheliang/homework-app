@@ -13,6 +13,7 @@
     <input class="field input" placeholder="密码" value="{{password}}" data-field="password" bindinput="updateField" password />
     <view class="error-text error" wx:if="{{error}}">{{error}}</view>
     <button class="button-primary submit" loading="{{loading}}" disabled="{{loading}}" bindtap="submit">进入作业栏</button>
+    <view class="forgot-tip" bindtap="goForgotPassword">忘记密码？</view>
     <view class="default-tip">初始密码由老师设置；首次默认密码通常为 1234</view>
   </view>
 </view>

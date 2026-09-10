@@ -23,4 +23,25 @@ function validatePasswordChange(currentPassword, newPassword, confirmation) {
   return { currentPassword, newPassword };
 }
 
-module.exports = { answerLength, validateAnswers, validatePasswordChange };
+function normalizeSecurityAnswer(value) {
+  return String(value || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("en-US");
+}
+
+const MAX_SECURITY_ANSWER_CHARS = 20;
+
+function validateSecurityAnswer(value) {
+  const answer = normalizeSecurityAnswer(value);
+  if (!answer) throw new Error("请填写密保答案");
+  if (answerLength(answer) > MAX_SECURITY_ANSWER_CHARS) {
+    throw new Error("密保答案应为 1 至 20 个字符");
+  }
+  return answer;
+}
+
+module.exports = {
+  answerLength,
+  validateAnswers,
+  validatePasswordChange,
+  normalizeSecurityAnswer,
+  validateSecurityAnswer,
+};

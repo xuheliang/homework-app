@@ -9,6 +9,14 @@
     <input class="field input" password placeholder="当前密码" value="{{currentPassword}}" data-field="currentPassword" bindinput="updateField" />
     <input class="field input" password placeholder="新密码" value="{{newPassword}}" data-field="newPassword" bindinput="updateField" maxlength="8" />
     <input class="field input" password placeholder="再次输入新密码" value="{{confirmation}}" data-field="confirmation" bindinput="updateField" maxlength="8" />
+    <view class="security-group">
+      <view class="security-title">{{securityQuestion ? '更换密保问题（可选）' : '设置密保问题（首次修改密码必须）'}}</view>
+      <view class="muted note" wx:if="{{securityQuestion}}">已设置：{{securityQuestion.label}}。不更换则无需填写答案。</view>
+      <picker range="{{questionOptions}}" range-key="label" value="{{questionIndex}}" bindchange="onQuestionChange">
+        <view class="field picker-value">{{questionOptions[questionIndex].label}}</view>
+      </picker>
+      <input class="field input" placeholder="密保答案（1～20 个字符，忽略大小写）" value="{{securityAnswer}}" data-field="securityAnswer" bindinput="updateField" maxlength="40" />
+    </view>
     <view class="error-text error" wx:if="{{error}}">{{error}}</view>
     <button class="button-primary save" loading="{{loading}}" disabled="{{loading}}" bindtap="changePassword">保存新密码</button>
   </view>

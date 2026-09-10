@@ -44,6 +44,26 @@ export interface ActiveStudent {
 
 export interface StudentCredentials extends ActiveStudent {
   passwordHash: string | null;
+  securityQuestion: number | null;
+  securityAnswerHash: string | null;
+}
+
+function credentialsFromRow(
+  row: {
+    id: number;
+    display_name: string;
+    password_hash: string | null;
+    security_question: number | null;
+    security_answer_hash: string | null;
+  },
+): StudentCredentials {
+  return {
+    id: row.id,
+    displayName: row.display_name,
+    passwordHash: row.password_hash,
+    securityQuestion: row.security_question,
+    securityAnswerHash: row.security_answer_hash,
+  };
 }
 
 export async function studentCredentialsByLogin(
@@ -54,10 +74,16 @@ export async function studentCredentialsByLogin(
     return db.call<StudentCredentials | null>("student_credentials_by_login", { loginName });
   }
   const row = await db.prepare(
-    `SELECT id, display_name, password_hash
+    `SELECT id, display_name, password_hash, security_question, security_answer_hash
        FROM students WHERE login_name = ? AND active = 1`,
-  ).bind(loginName).first<{ id: number; display_name: string; password_hash: string | null }>();
-  return row ? { id: row.id, displayName: row.display_name, passwordHash: row.password_hash } : null;
+  ).bind(loginName).first<{
+    id: number;
+    display_name: string;
+    password_hash: string | null;
+    security_question: number | null;
+    security_answer_hash: string | null;
+  }>();
+  return row ? credentialsFromRow(row) : null;
 }
 
 export async function studentCredentialsById(
@@ -68,10 +94,16 @@ export async function studentCredentialsById(
     return db.call<StudentCredentials | null>("student_credentials_by_id", { studentId });
   }
   const row = await db.prepare(
-    `SELECT id, display_name, password_hash
+    `SELECT id, display_name, password_hash, security_question, security_answer_hash
        FROM students WHERE id = ? AND active = 1`,
-  ).bind(studentId).first<{ id: number; display_name: string; password_hash: string | null }>();
-  return row ? { id: row.id, displayName: row.display_name, passwordHash: row.password_hash } : null;
+  ).bind(studentId).first<{
+    id: number;
+    display_name: string;
+    password_hash: string | null;
+    security_question: number | null;
+    security_answer_hash: string | null;
+  }>();
+  return row ? credentialsFromRow(row) : null;
 }
 
 export async function changeStudentPassword(
@@ -80,6 +112,7 @@ export async function changeStudentPassword(
   expectedHash: string | null,
   nextHash: string,
   currentTokenHash: string,
+  security?: { questionId: number; answerHash: string } | null,
 ): Promise<boolean> {
   if (isCloudBaseDatabase(db)) {
     return db.call<boolean>("change_student_password", {
@@ -87,13 +120,24 @@ export async function changeStudentPassword(
       expectedHash,
       nextHash,
       currentTokenHash,
+      securityQuestionId: security?.questionId ?? null,
+      securityAnswerHash: security?.answerHash ?? null,
     });
   }
   const [updated] = await db.batch([
     db.prepare(
-      `UPDATE students SET password_hash = ?
+      `UPDATE students
+          SET password_hash = ?,
+              security_question = COALESCE(?, security_question),
+              security_answer_hash = COALESCE(?, security_answer_hash)
         WHERE id = ? AND active = 1 AND password_hash IS ?`,
-    ).bind(nextHash, studentId, expectedHash),
+    ).bind(
+      nextHash,
+      security?.questionId ?? null,
+      security?.answerHash ?? null,
+      studentId,
+      expectedHash,
+    ),
     db.prepare(
       `DELETE FROM sessions
         WHERE student_id = ? AND token_hash <> ?
@@ -122,6 +166,67 @@ export async function resetStudentPassword(
         WHERE student_id = ?
           AND EXISTS (SELECT 1 FROM students WHERE id = ? AND active = 1)`,
     ).bind(studentId, studentId),
+  ]);
+  return (updated.meta.changes ?? 0) > 0;
+}
+
+export interface StudentSecurityQuestion {
+  studentId: number;
+  securityQuestion: number;
+  securityAnswerHash: string;
+}
+
+export async function studentSecurityQuestionByLogin(
+  db: HomeworkDatabase,
+  loginName: string,
+): Promise<StudentSecurityQuestion | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<StudentSecurityQuestion | null>(
+      "student_security_question_by_login",
+      { loginName },
+    );
+  }
+  const row = await db.prepare(
+    `SELECT id, security_question, security_answer_hash
+       FROM students
+      WHERE login_name = ? AND active = 1
+        AND security_question IS NOT NULL
+        AND security_answer_hash IS NOT NULL`,
+  ).bind(loginName).first<{
+    id: number;
+    security_question: number;
+    security_answer_hash: string;
+  }>();
+  return row
+    ? { studentId: row.id, securityQuestion: row.security_question, securityAnswerHash: row.security_answer_hash }
+    : null;
+}
+
+export async function resetStudentPasswordByAnswer(
+  db: HomeworkDatabase,
+  studentId: number,
+  expectedAnswerHash: string,
+): Promise<boolean> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<boolean>("reset_student_password_by_answer", {
+      studentId,
+      expectedAnswerHash,
+    });
+  }
+  const [updated] = await db.batch([
+    db.prepare(
+      `UPDATE students SET password_hash = NULL
+        WHERE id = ? AND active = 1 AND security_answer_hash IS ?`,
+    ).bind(studentId, expectedAnswerHash),
+    db.prepare(
+      `DELETE FROM sessions
+        WHERE student_id = ?
+          AND EXISTS (
+            SELECT 1 FROM students
+            WHERE id = ? AND active = 1
+              AND password_hash IS NULL AND security_answer_hash IS ?
+          )`,
+    ).bind(studentId, studentId, expectedAnswerHash),
   ]);
   return (updated.meta.changes ?? 0) > 0;
 }

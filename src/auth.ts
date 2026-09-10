@@ -20,6 +20,36 @@ const STUDENT_PASSWORD_SALT_BYTES = 16;
 const STUDENT_PASSWORD_HASH_BYTES = 32;
 export const DEFAULT_STUDENT_PASSWORD = "1234";
 
+export const SECURITY_QUESTIONS = [
+  { id: 1, label: "爸爸的名字" },
+  { id: 2, label: "妈妈的名字" },
+] as const;
+
+export const MAX_SECURITY_ANSWER_CHARS = 20;
+
+export interface SecurityQuestionView {
+  id: number;
+  label: string;
+}
+
+export function securityQuestionView(
+  id: number | null | undefined,
+): SecurityQuestionView | null {
+  const question = SECURITY_QUESTIONS.find((entry) => entry.id === id);
+  return question ? { id: question.id, label: question.label } : null;
+}
+
+export function normalizeSecurityAnswer(value: unknown): string {
+  return typeof value === "string"
+    ? value.trim().replace(/\s+/g, " ").toLocaleLowerCase("en-US")
+    : "";
+}
+
+export function isAllowedSecurityAnswer(value: string): boolean {
+  const length = Array.from(value).length;
+  return length >= 1 && length <= MAX_SECURITY_ANSWER_CHARS;
+}
+
 export function normalizeLoginName(value: unknown): string {
   return typeof value === "string" ? value.trim().toLocaleLowerCase("en-US") : "";
 }
@@ -94,8 +124,7 @@ export async function hashStudentPassword(password: string): Promise<string> {
   ].join("$");
 }
 
-export async function studentPasswordMatches(password: unknown, record: unknown): Promise<boolean> {
-  if (typeof password !== "string" || typeof record !== "string") return false;
+async function pbkdf2RecordMatches(value: string, record: string): Promise<boolean> {
   const parts = record.split("$");
   if (
     parts.length !== 4
@@ -107,8 +136,22 @@ export async function studentPasswordMatches(password: unknown, record: unknown)
   if (salt?.length !== STUDENT_PASSWORD_SALT_BYTES || expected?.length !== STUDENT_PASSWORD_HASH_BYTES) {
     return false;
   }
-  const actual = await deriveStudentPassword(password, salt);
+  const actual = await deriveStudentPassword(value, salt);
   return constantTimeBytesEqual(actual, expected);
+}
+
+export async function studentPasswordMatches(password: unknown, record: unknown): Promise<boolean> {
+  if (typeof password !== "string" || typeof record !== "string") return false;
+  return pbkdf2RecordMatches(password, record);
+}
+
+export async function hashSecurityAnswer(answer: string): Promise<string> {
+  return hashStudentPassword(answer);
+}
+
+export async function securityAnswerMatches(answer: unknown, record: unknown): Promise<boolean> {
+  if (typeof answer !== "string" || typeof record !== "string") return false;
+  return pbkdf2RecordMatches(answer, record);
 }
 
 export async function hashToken(token: string): Promise<string> {
