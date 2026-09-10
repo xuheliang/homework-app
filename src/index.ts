@@ -188,11 +188,13 @@ async function login(request: Request, env: Env): Promise<Response> {
   if (!isAllowedLoginName(loginName)) throw new ApiError(400, "姓名格式无效");
 
   if (loginName === "zouzou") {
-    if (miniProgram) throw new ApiError(403, "管理员请使用网页端登录");
     if (!(await passwordMatches(body.password, env.ADMIN_PASSWORD))) {
       throw new ApiError(401, "姓名或密码错误");
     }
     const { token } = await createSession(env, "admin", "zouzou", null);
+    if (miniProgram) {
+      return json({ user: { role: "admin", name: "zouzou" }, sessionToken: token });
+    }
     return json(
       { user: { role: "admin", name: "zouzou" } },
       200,
@@ -333,7 +335,7 @@ async function requireAdmin(request: Request, env: Env) {
 }
 
 async function addStudents(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const body = await readJsonObject(request);
   if (!Array.isArray(body.names) || body.names.length === 0 || body.names.length > 100) {
@@ -398,7 +400,7 @@ async function classesOverview(request: Request, env: Env): Promise<Response> {
 }
 
 async function addClass(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const name = parseClassName((await readJsonObject(request)).name);
   try {
@@ -414,7 +416,7 @@ async function editClass(
   env: Env,
   classIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const classId = positiveId(classIdText, "班级编号");
   const name = parseClassName((await readJsonObject(request)).name);
@@ -433,7 +435,7 @@ async function removeClass(
   env: Env,
   classIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const classId = positiveId(classIdText, "班级编号");
   const body = await readJsonObject(request);
@@ -447,7 +449,7 @@ async function moveStudent(
   env: Env,
   studentIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const studentId = positiveId(studentIdText, "学生编号");
   const body = await readJsonObject(request);
@@ -499,7 +501,7 @@ async function fileSha256(file: File): Promise<string> {
 }
 
 async function previewStudentImport(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   const session = await requireAdmin(request, env);
   let form: FormData;
   try {
@@ -538,7 +540,7 @@ function importToken(value: unknown): string {
 }
 
 async function commitStudentImport(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   const session = await requireAdmin(request, env);
   const token = importToken((await readJsonObject(request)).token);
   const result = await consumeStudentImportPreview(
@@ -624,7 +626,7 @@ async function removeStudent(
   env: Env,
   studentIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const studentId = Number(studentIdText);
   if (!Number.isInteger(studentId) || studentId <= 0) {
@@ -642,7 +644,7 @@ async function resetPassword(
   env: Env,
   studentIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const studentId = Number(studentIdText);
   if (!Number.isInteger(studentId) || studentId <= 0) {
@@ -659,7 +661,7 @@ async function resetPassword(
 }
 
 async function removeAllStudents(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const body = await readJsonObject(request);
   if (body.confirm !== "CLEAR_ALL") {
@@ -718,7 +720,7 @@ function assignmentStateAction(body: Record<string, unknown>): AssignmentStateAc
 }
 
 async function addAssignment(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const body = await readJsonObject(request);
   const content = assignmentContent(body.content)!;
@@ -765,7 +767,7 @@ async function editAssignment(
   env: Env,
   assignmentIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const assignmentId = parseAssignmentId(assignmentIdText);
   const body = await readJsonObject(request);
@@ -788,7 +790,7 @@ async function removeArchivedAssignment(
   env: Env,
   assignmentIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const assignmentId = parseAssignmentId(assignmentIdText);
   const body = await readJsonObject(request);
@@ -807,7 +809,7 @@ async function changeAssignmentState(
   env: Env,
   assignmentIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const assignmentId = parseAssignmentId(assignmentIdText);
   const action = assignmentStateAction(await readJsonObject(request));
@@ -822,7 +824,7 @@ async function saveFeedback(
   env: Env,
   submissionIdText: string,
 ): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const submissionId = positiveId(submissionIdText, "提交编号");
   const body = await readJsonObject(request);
@@ -1428,7 +1430,7 @@ async function previewCleanupMonth(request: Request, env: Env): Promise<Response
 }
 
 async function deleteCleanupMonth(request: Request, env: Env): Promise<Response> {
-  requireSameOrigin(request);
+  requireMutationSource(request);
   await requireAdmin(request, env);
   const body = await readJsonObject(request);
   const month = typeof body.month === "string" ? body.month : "";
