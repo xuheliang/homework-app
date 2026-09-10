@@ -1,6 +1,7 @@
 const { ensureAdminSession } = require("../../../utils/admin-guard");
 const { formatBeijingTime } = require("../../../utils/assignments");
 const { answerLength } = require("../../../utils/forms");
+const { mapWithConcurrency } = require("../../../utils/images");
 
 const JSON_HEADER = { "content-type": "application/json" };
 
@@ -81,14 +82,19 @@ Page({
       const result = await api.request({
         path: `/api/submissions/${submissionId}/image-links?kind=thumbnail`,
       });
-      const images = await Promise.all((result.images || []).map(async (item) => {
+      // 小并发下载并保留槽位：单张失败不影响其余，也不打乱原图预览的索引对应。
+      const images = await mapWithConcurrency(result.images || [], 3, async (item) => {
         if (!String(item.url || "").startsWith("/api/")) return item;
-        const url = await api.downloadImage({
-          path: item.url,
-          cacheKey: `submission-${submissionId}-${item.imageId}-thumbnail`,
-        });
-        return { ...item, url };
-      }));
+        try {
+          const url = await api.downloadImage({
+            path: item.url,
+            cacheKey: `submission-${submissionId}-${item.imageId}-thumbnail`,
+          });
+          return { ...item, url };
+        } catch (_) {
+          return { ...item, url: "" };
+        }
+      });
       this.setData({ images });
     } catch (_) {
       this.setData({ images: [] });
@@ -103,14 +109,21 @@ Page({
       const result = await api.request({
         path: `/api/submissions/${submissionId}/image-links?kind=original`,
       });
-      const urls = await Promise.all((result.images || []).map(async (item) => {
+      const urls = await mapWithConcurrency(result.images || [], 3, async (item) => {
         if (!String(item.url || "").startsWith("/api/")) return item.url;
-        return api.downloadImage({
-          path: item.url,
-          cacheKey: `submission-${submissionId}-${item.imageId}-original`,
-        });
-      }));
-      if (urls.length) wx.previewImage({ current: urls[index] || urls[0], urls });
+        try {
+          return await api.downloadImage({
+            path: item.url,
+            cacheKey: `submission-${submissionId}-${item.imageId}-original`,
+          });
+        } catch (_) {
+          return "";
+        }
+      });
+      const valid = urls.filter(Boolean);
+      if (!valid.length) throw new Error("empty");
+      const before = urls.slice(0, index + 1).filter(Boolean).length;
+      wx.previewImage({ current: valid[Math.max(0, before - 1)] || valid[0], urls: valid });
     } catch (_) {
       wx.showToast({ icon: "none", title: "图片加载失败" });
     }

@@ -11,7 +11,7 @@
         <view class="divider"></view>
         <view class="section-head"><view class="block-title">已提交内容</view><status-pill label="第 {{assignment.submission.version}} 版" tone="green" /></view>
         <view class="submitted-grid">
-          <image class="submitted-image" wx:for="{{submittedImages}}" wx:key="imageId" src="{{item.url}}" mode="aspectFill" data-index="{{index}}" bindtap="previewSubmitted" />
+          <image class="submitted-image" wx:for="{{submittedImages}}" wx:key="imageId" wx:if="{{item.url}}" src="{{item.url}}" mode="aspectFill" lazy-load data-index="{{index}}" bindtap="previewSubmitted" />
         </view>
         <view class="photo-comment" wx:if="{{imageComment}}">图片批注：{{imageComment}}</view>
       </block>

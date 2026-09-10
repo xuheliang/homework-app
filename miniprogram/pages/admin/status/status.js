@@ -1,5 +1,6 @@
 const { ensureAdminSession } = require("../../../utils/admin-guard");
 const { formatBeijingTime } = require("../../../utils/assignments");
+const { mapWithConcurrency } = require("../../../utils/images");
 
 Page({
   data: {
@@ -78,24 +79,33 @@ Page({
 
   async loadSubmissionPreviews(students) {
     const { api } = getApp().globalData;
-    await Promise.all(students.filter((student) => student.hasSubmission).map(async (student) => {
+    // 逐学生、小并发下载：微信 wx.request 并发上限为 10，整班全量并发会导致请求失败。
+    for (const student of students.filter((item) => item.hasSubmission)) {
+      let images = [];
       try {
         const result = await api.request({
           path: `/api/submissions/${student.submission.id}/image-links?kind=thumbnail`,
         });
-        student.thumbnails = await Promise.all((result.images || []).map(async (item) => {
-          if (!String(item.url || "").startsWith("/api/")) return item.url;
-          return api.downloadImage({
+        images = result.images || [];
+      } catch (_) {
+        images = [];
+      }
+      const downloaded = await mapWithConcurrency(images, 3, async (item) => {
+        if (!String(item.url || "").startsWith("/api/")) return item.url;
+        try {
+          return await api.downloadImage({
             path: item.url,
             cacheKey: `submission-${student.submission.id}-${item.imageId}-thumbnail`,
           });
-        }));
-      } catch (_) {
-        student.thumbnails = [];
-      }
-    }));
-    this.setData({ students: [...students] });
-    this.applyFilter();
+        } catch (_) {
+          return "";
+        }
+      });
+      // 单张失败只丢弃该张，保留其余缩略图。
+      student.thumbnails = downloaded.filter(Boolean);
+      this.setData({ students: [...students] });
+      this.applyFilter();
+    }
   },
 
   toggleExpand(event) {

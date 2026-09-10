@@ -1,5 +1,23 @@
 const MAX_IMAGES = 12;
 
+// 微信小程序对 wx.request 有并发上限（10 个），一次性并发下载整组图片会触发
+// request:fail，因此图片下载统一走这个小并发队列。
+async function mapWithConcurrency(items, limit, worker) {
+  const list = Array.isArray(items) ? items : [];
+  const results = new Array(list.length);
+  let cursor = 0;
+  async function run() {
+    while (cursor < list.length) {
+      const index = cursor;
+      cursor += 1;
+      results[index] = await worker(list[index], index);
+    }
+  }
+  const lanes = Math.max(1, Math.min(limit, list.length));
+  await Promise.all(Array.from({ length: lanes }, () => run()));
+  return results;
+}
+
 function addImages(current, selected) {
   const next = [...(current || []), ...(selected || [])];
   if (next.length > MAX_IMAGES) throw new Error(`最多选择 ${MAX_IMAGES} 张图片`);
@@ -115,5 +133,6 @@ module.exports = {
   addImages,
   removeImage,
   buildMultipart,
+  mapWithConcurrency,
   uploadDraftImage,
 };

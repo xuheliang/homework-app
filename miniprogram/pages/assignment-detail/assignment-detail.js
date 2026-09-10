@@ -1,6 +1,6 @@
 const { formatBeijingTime } = require("../../utils/assignments");
 const { answerLength, validateAnswers } = require("../../utils/forms");
-const { addImages, removeImage, uploadDraftImage } = require("../../utils/images");
+const { addImages, removeImage, uploadDraftImage, mapWithConcurrency } = require("../../utils/images");
 
 function randomKey(prefix) {
   let value = "";
@@ -104,14 +104,19 @@ Page({
   },
   async materializeImageLinks(images, submissionId, kind) {
     const api = getApp().globalData.api;
-    return Promise.all(images.map(async (item) => {
+    // 小并发下载并保留槽位：单张失败留空位，其余图片照常显示。
+    return mapWithConcurrency(images, 3, async (item) => {
       if (!String(item.url || "").startsWith("/api/")) return item;
-      const url = await api.downloadImage({
-        path: item.url,
-        cacheKey: `submission-${submissionId}-${item.imageId}-${kind}`,
-      });
-      return { ...item, url };
-    }));
+      try {
+        const url = await api.downloadImage({
+          path: item.url,
+          cacheKey: `submission-${submissionId}-${item.imageId}-${kind}`,
+        });
+        return { ...item, url };
+      } catch (_) {
+        return { ...item, url: "" };
+      }
+    });
   },
   updateAnswer(event) {
     const questionId = event.currentTarget.dataset.id;
@@ -251,7 +256,11 @@ Page({
       });
       const images = await this.materializeImageLinks(result.images || [], submission.id, "original");
       const urls = images.map((item) => item.url);
-      wx.previewImage({ current: urls[event.currentTarget.dataset.index] || urls[0], urls });
+      const valid = urls.filter(Boolean);
+      if (!valid.length) throw new Error("图片加载失败");
+      const index = Number(event.currentTarget.dataset.index) || 0;
+      const before = urls.slice(0, index + 1).filter(Boolean).length;
+      wx.previewImage({ current: valid[Math.max(0, before - 1)] || valid[0], urls: valid });
     } catch (error) {
       this.setData({ error: error.message });
     }

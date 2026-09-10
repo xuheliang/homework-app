@@ -59,6 +59,7 @@
           wx:key="*this"
           src="{{thumb}}"
           mode="aspectFill"
+          lazy-load
           data-student-index="{{studentIndex}}"
           data-index="{{index}}"
           bindtap="previewThumb"

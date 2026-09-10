@@ -695,6 +695,39 @@ describe("admin submission status and review pages", () => {
     }));
   });
 
+  it("keeps the remaining thumbnails when a single image download fails", async () => {
+    const api = reviewApi();
+    api.downloadImage = vi.fn(async ({ path }) => {
+      if (path.includes("/51/")) throw new Error("request:fail exceed concurrency");
+      return `wxfile://${String(path).replace(/\W/g, "")}.jpg`;
+    });
+    const payload = statusPayload();
+    payload.students[0].submission.images = [
+      { id: 51, position: 0 },
+      { id: 53, position: 1 },
+    ];
+    api.request = vi.fn(async ({ path, method = "GET" }) => {
+      if (path === "/api/admin/assignments/21/status") return payload;
+      if (path === "/api/submissions/41/image-links?kind=thumbnail") {
+        return {
+          images: [
+            { imageId: 51, position: 0, url: "/api/submission-images/51/thumbnail" },
+            { imageId: 53, position: 1, url: "/api/submission-images/53/thumbnail" },
+          ],
+        };
+      }
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    });
+    const page = registerPage("admin/status/status.js", {
+      globalData: { api, session: adminSession() },
+    });
+    page.onLoad({ id: "21" });
+    await page.load();
+
+    expect(page.data.students[0].thumbnails).toEqual(["wxfile://apisubmissionimages53thumbnail.jpg"]);
+    expect(page.data.students[0].expanded).toBe(true);
+  });
+
   it("reloads the review after an optimistic versioning conflict", async () => {
     const api = reviewApi({
       feedbackError: () => {

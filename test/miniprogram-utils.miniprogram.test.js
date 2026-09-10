@@ -9,7 +9,7 @@ import {
   validatePasswordChange,
   validateSecurityAnswer,
 } from "../miniprogram/utils/forms.js";
-import { addImages, buildMultipart, MAX_IMAGES } from "../miniprogram/utils/images.js";
+import { addImages, buildMultipart, mapWithConcurrency, MAX_IMAGES } from "../miniprogram/utils/images.js";
 
 function fakeWx(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -145,5 +145,31 @@ describe("mini program image utilities", () => {
     expect(text.match(/name="thumbnail"/g)).toHaveLength(1);
     expect(text).toContain('name="uploadKey"');
     expect(text).toContain('name="position"');
+  });
+
+  it("maps with a concurrency cap and preserves order", async () => {
+    let running = 0;
+    let peak = 0;
+    const items = Array.from({ length: 11 }, (_, index) => index);
+    const results = await mapWithConcurrency(items, 3, async (value) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, value % 3));
+      running -= 1;
+      return value * 2;
+    });
+
+    expect(results).toEqual(items.map((value) => value * 2));
+    expect(peak).toBeLessThanOrEqual(3);
+  });
+
+  it("settles every lane even when a worker throws", async () => {
+    const seen = [];
+    await expect(mapWithConcurrency([1, 2, 3, 4], 2, async (value) => {
+      seen.push(value);
+      if (value === 2) throw new Error("boom");
+      return value;
+    })).rejects.toThrow("boom");
+    expect(seen.length).toBeGreaterThanOrEqual(2);
   });
 });
