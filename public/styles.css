@@ -401,11 +401,17 @@ label + input, label + textarea, #password-group { margin-bottom: 22px; }
 .student-card { grid-template-columns: 76px 1fr; }
 .student-card .assignment-main { padding-bottom: 25px; }
 .upload-zone { margin-top: 20px; padding-top: 18px; border-top: 1px dashed var(--line); }
-.question-answer-section { margin-top: 18px; padding: 16px; border: 1px dashed var(--ink); background: var(--paper); }
+.form-panel { padding: 16px; border: 1px dashed var(--ink); background: var(--paper); }
+.upload-panel { margin-bottom: 18px; }
 .question-answer-section h5 { margin: 0 0 14px; font-size: 0.9rem; }
 .question-answer { margin-bottom: 14px; }
 .question-answer > span { display: block; margin-bottom: 7px; line-height: 1.55; }
 .question-answer textarea { min-height: 80px; margin-bottom: 0; }
+.question-feedback { display: block; margin-top: 8px; color: var(--green); font-size: 0.86rem; font-weight: 700; line-height: 1.55; }
+.submitted-panel .submitted-gallery { margin-top: 0; }
+.photo-feedback { margin: 12px 0 0; line-height: 1.6; }
+.submit-row { margin-top: 18px; }
+.submit-row .button { width: 100%; }
 .student-feedback { margin-top: 16px; padding: 14px 16px; border-left: 5px solid var(--green); background: rgba(45, 128, 103, 0.08); }
 .student-feedback.stale { border-left-color: var(--yellow); }
 .student-feedback p { margin: 8px 0 0; line-height: 1.6; }

@@ -597,19 +597,23 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
           ${assignmentBadge(assignment)}
           ${assignment.submission ? `<span>第 ${assignment.submission.version} 次提交 · ${formatDate(assignment.submission.submittedAt)}</span>` : ""}
         </div>
-        ${renderStudentFeedback(assignment)}
-        ${renderSubmissionGallery(assignment.submission)}
+        ${renderSubmittedPanel(assignment)}
         <form class="upload-zone submission-form" data-id="${assignment.id}" data-has-submission="${Boolean(assignment.submission)}">
+          <div class="form-panel upload-panel">
+            <label for="image-${assignment.id}">${assignment.submission ? "重新选择整组图片" : "选择作业图片"}</label>
+            <div class="upload-row">
+              <input id="image-${assignment.id}" name="images" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple required />
+            </div>
+            <p class="upload-progress" aria-live="polite">请选择 1–12 张图片，系统会自动压缩并生成缩略图。</p>
+            <div class="upload-preview-grid" aria-live="polite" aria-label="待提交图片预览"></div>
+            <p class="form-hint">支持 JPG、PNG、WebP、GIF；每张不超过 8 MiB。图片会按选择顺序上传。</p>
+          </div>
           ${renderQuestionAnswers(assignment)}
-          <label for="image-${assignment.id}">${assignment.submission ? "重新选择整组图片" : "选择作业图片"}</label>
-          <div class="upload-row">
-            <input id="image-${assignment.id}" name="images" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple required />
+          <div class="submit-row">
             <button class="button button-primary" type="submit">${assignment.submission ? "整体重新提交" : "提交作业"}</button>
           </div>
-          <p class="upload-progress" aria-live="polite">请选择 1–12 张图片，系统会自动压缩并生成缩略图。</p>
-          <div class="upload-preview-grid" aria-live="polite" aria-label="待提交图片预览"></div>
-          <p class="form-hint">支持 JPG、PNG、WebP、GIF；每张不超过 8 MiB。图片会按选择顺序上传。</p>
         </form>
+        ${renderStudentFeedback(assignment)}
       </div>
     </article>
   `).join("");
@@ -619,6 +623,17 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
     form.addEventListener("submit", submitHomework);
   });
   loadVisibleGalleryThumbnails(container);
+}
+
+function renderSubmittedPanel(assignment) {
+  const submission = assignment.submission;
+  const gallery = renderSubmissionGallery(submission);
+  const imageComment = submission?.feedback?.imageComment;
+  if (!gallery && !imageComment) return "";
+  return `<div class="form-panel submitted-panel">
+    ${gallery}
+    ${imageComment ? `<p class="photo-feedback"><b>图片批注：</b>${escapeHtml(imageComment)}</p>` : ""}
+  </div>`;
 }
 
 function renderSubmissionGallery(submission) {
@@ -646,12 +661,15 @@ function answerByQuestion(submission, questionId) {
 
 function renderQuestionAnswers(assignment) {
   if (!assignment.questions?.length) return "";
-  return `<section class="question-answer-section" aria-label="简答题">
+  const comments = new Map((assignment.submission?.feedback?.questionComments ?? [])
+    .map((item) => [Number(item.questionId), item.comment]));
+  return `<section class="question-answer-section form-panel" aria-label="简答题">
     <h5>简答题</h5>
     ${assignment.questions.map((question, index) => `
       <label class="question-answer">
         <span>${index + 1}. ${escapeHtml(question.prompt)} ${question.required ? '<em class="required-mark">必答</em>' : '<small>选答</small>'}</span>
         <textarea name="answer-${question.id}" data-question-id="${question.id}" maxlength="${question.maxChars}" ${question.required ? "required" : ""} placeholder="最多 ${question.maxChars} 个字符">${escapeHtml(answerByQuestion(assignment.submission, question.id))}</textarea>
+        ${comments.get(Number(question.id)) ? `<span class="question-feedback">老师：${escapeHtml(comments.get(Number(question.id)))}</span>` : ""}
       </label>
     `).join("")}
   </section>`;
@@ -661,13 +679,9 @@ function renderStudentFeedback(assignment) {
   const submission = assignment.submission;
   const feedback = submission?.feedback;
   if (!feedback) return "";
-  const comments = new Map((feedback.questionComments ?? []).map((item) => [Number(item.questionId), item.comment]));
   return `<section class="student-feedback ${feedback.isStale ? "stale" : ""}">
     <div class="feedback-title"><strong>${feedbackLabel(feedback, submission)}</strong><small>${formatDate(feedback.updatedAt)}</small></div>
     ${feedback.overallComment ? `<p><b>总评：</b>${escapeHtml(feedback.overallComment)}</p>` : ""}
-    ${assignment.questions.map((question, index) => comments.get(Number(question.id))
-      ? `<p><b>第 ${index + 1} 题：</b>${escapeHtml(comments.get(Number(question.id)))}</p>`
-      : "").join("")}
   </section>`;
 }
 
@@ -954,6 +968,9 @@ function renderStatusAnswers(assignment, student) {
   const feedback = submission.feedback;
   const comments = new Map((feedback?.questionComments ?? []).map((item) => [Number(item.questionId), item.comment]));
   return `<form class="feedback-form" data-submission-id="${submission.id}" data-version="${submission.version}">
+    ${submission.images?.length ? `<label>图片批注
+      <textarea name="imageComment" maxlength="2000" placeholder="可选，针对本次作业照片。">${escapeHtml(feedback?.imageComment ?? "")}</textarea>
+    </label>` : ""}
     ${assignment.questions?.length ? `<div class="review-answer-list">${assignment.questions.map((question, index) => `
       <div class="review-answer">
         <p><b>${index + 1}. ${escapeHtml(question.prompt)}</b></p>
@@ -1023,6 +1040,7 @@ async function saveTeacherFeedback(event) {
       body: JSON.stringify({
         expectedVersion: Number(form.dataset.version),
         overallComment: form.elements.overallComment.value,
+        imageComment: form.elements.imageComment?.value ?? "",
         questionComments,
       }),
     });

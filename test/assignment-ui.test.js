@@ -326,6 +326,24 @@ describe("teacher assignment integration", () => {
     expect(appSource).toContain("safeImageUrl(image.url)");
   });
 
+  it("puts the photo picker before the questions and the overall comment last", () => {
+    const templateStart = appSource.indexOf('const container = $("#student-assignment-list")');
+    const templateEnd = appSource.indexOf(").join(\"\");", templateStart);
+    const template = appSource.slice(templateStart, templateEnd);
+    expect(template.indexOf("upload-panel")).toBeGreaterThan(-1);
+    expect(template.indexOf("upload-panel")).toBeLessThan(template.indexOf("renderQuestionAnswers(assignment)"));
+    expect(template.indexOf("renderQuestionAnswers(assignment)")).toBeLessThan(template.indexOf("submit-row"));
+    expect(template.indexOf("submit-row")).toBeLessThan(template.indexOf("renderStudentFeedback(assignment)"));
+    expect(template.indexOf("renderSubmittedPanel(assignment)")).toBeLessThan(template.indexOf("<form"));
+  });
+
+  it("collects the photo comment in the teacher dialog payload", () => {
+    expect(appSource).toContain('name="imageComment"');
+    expect(appSource).toContain("feedback?.imageComment ?? \"\"");
+    expect(appSource).toContain("submission.images?.length ? `<label>图片批注");
+    expect(appSource).toContain("imageComment: form.elements.imageComment?.value ?? \"\"");
+  });
+
   it("wires the status dialog through the existing modal controls", () => {
     expect(indexSource).toContain('id="status-dialog"');
     expect(indexSource).toContain('id="dialog-content"');
