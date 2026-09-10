@@ -697,6 +697,110 @@ describe("admin submission status and review pages", () => {
   });
 });
 
+describe("admin cleanup and profile pages", () => {
+  function cleanupApi(overrides = {}) {
+    return {
+      request: vi.fn(async ({ path, method = "GET" }) => {
+        if (path === "/api/admin/cleanup/monthly-preview?month=2026-08") {
+          return {
+            month: "2026-08", assignments: 2, targets: 5, submissions: 4,
+            originals: 9, thumbnails: 9, bytes: 1536 * 1024,
+          };
+        }
+        if (path === "/api/admin/cleanup/monthly" && method === "DELETE") {
+          if (overrides.deleteError) throw overrides.deleteError();
+          return { deleted: { month: "2026-08", assignments: 2 } };
+        }
+        if (path === "/api/me") return { user: { role: "admin", name: "zouzou" } };
+        if (path === "/api/logout") return {};
+        if (path === "/api/admin/students" && method === "DELETE") return {};
+        throw new Error(`Unexpected request: ${method} ${path}`);
+      }),
+    };
+  }
+
+  it("previews a month, gates deletion behind the typed confirmation, and cleans it", async () => {
+    const api = cleanupApi();
+    const page = registerPage("admin/cleanup/cleanup.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: modalConfirm() });
+    page.onShow();
+    expect(page.data.month).toBe(page.data.months[0]);
+    expect(page.data.confirmText).toBe(`删除 ${page.data.month}`);
+
+    await page.previewMonth();
+    expect(page.data.preview).toEqual(expect.objectContaining({ assignments: 2, originals: 9 }));
+    expect(page.data.bytesText).toBe("1.5 MB");
+
+    page.setData({ confirmInput: "删除 2026-09" });
+    page.deleteMonth();
+    expect(page.data.error).toContain("确认清理");
+    expect(api.request.mock.calls.filter(([options]) => options.method === "DELETE")).toHaveLength(0);
+
+    page.setData({ confirmInput: `删除 ${page.data.month}` });
+    await page.deleteMonth();
+    const [deleteCall] = api.request.mock.calls.filter(([options]) => options.method === "DELETE");
+    expect(deleteCall[0]).toEqual(expect.objectContaining({
+      path: "/api/admin/cleanup/monthly",
+      method: "DELETE",
+      header: { "content-type": "application/json" },
+    }));
+    expect(JSON.parse(deleteCall[0].data)).toEqual({
+      month: page.data.month,
+      confirm: `删除 ${page.data.month}`,
+      expected: expect.objectContaining({ month: page.data.month, assignments: 2 }),
+    });
+    expect(page.data.preview).toBe(null);
+  });
+
+  it("asks for a fresh preview when the data changed underneath", async () => {
+    const api = cleanupApi({
+      deleteError: () => {
+        const error = new Error("数据已变化，请重新预览后再清理");
+        error.status = 409;
+        return error;
+      },
+    });
+    const page = registerPage("admin/cleanup/cleanup.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: modalConfirm() });
+    page.onShow();
+    await page.previewMonth();
+    page.setData({ confirmInput: `删除 ${page.data.month}` });
+
+    await page.deleteMonth();
+
+    expect(page.data.preview).toBe(null);
+    expect(page.data.confirmInput).toBe("");
+    expect(page.data.error).toContain("重新预览");
+  });
+
+  it("clears all students behind two confirmations and logs out cleanly", async () => {
+    const api = cleanupApi();
+    const confirm = vi.fn()
+      .mockImplementationOnce(({ success }) => success({ confirm: true }))
+      .mockImplementationOnce(({ success }) => success({ confirm: true }));
+    const session = adminSession();
+    const page = registerPage("admin/profile/profile.js", {
+      globalData: { api, session },
+    }, { showModal: confirm });
+    page.onShow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await page.clearAllStudents();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/students",
+      method: "DELETE",
+      data: JSON.stringify({ confirm: "CLEAR_ALL" }),
+    }));
+
+    await page.logout();
+    expect(session.clear).toHaveBeenCalled();
+    expect(globalThis.wx.reLaunch).toHaveBeenLastCalledWith({ url: "/pages/login/login" });
+  });
+});
+
 describe("role guards on student pages", () => {  it("sends an administrator away from the student home, reminders, and detail pages", async () => {
     const api = { request: vi.fn() };
     const app = { globalData: { api, session: adminSession() } };

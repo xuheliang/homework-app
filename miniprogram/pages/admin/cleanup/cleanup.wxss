@@ -1,0 +1,12 @@
+.error { margin: 0 8rpx 22rpx; }
+.section-card { margin-bottom: 24rpx; padding: 30rpx 28rpx; }
+.hint { margin: 16rpx 4rpx 22rpx; font-size: 23rpx; line-height: 1.6; }
+
+.picker-line { display: flex; justify-content: space-between; align-items: center; font-size: 28rpx; }
+.preview-button { margin-top: 24rpx; }
+
+.preview-lines { margin-top: 20rpx; padding: 22rpx 26rpx; border-radius: 18rpx; background: #f6fbfd; }
+.preview-line { font-size: 27rpx; font-weight: 650; line-height: 1.7; }
+.confirm-input { margin-bottom: 22rpx; }
+.danger-button { background: #be3f4b; }
+.danger-button[disabled] { background: #e5b6bc; }

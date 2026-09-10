@@ -1,4 +1,28 @@
-<view class="page-shell">
+<view class="page-shell admin-page">
   <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+
+  <view class="card section-card account-card">
+    <view class="avatar">{{initial}}</view>
+    <view class="account-main">
+      <view class="account-name">{{user.name || 'zouzou'}}</view>
+      <view class="muted account-note">管理员账号 · 网页端同账号登录</view>
+    </view>
+  </view>
+
+  <view class="card section-card entry-row" bindtap="goCleanup">
+    <view class="entry-title">数据清理</view>
+    <view class="muted arrow">›</view>
+  </view>
+
+  <view class="card section-card">
+    <view class="section-title danger-title">危险操作</view>
+    <view class="hint muted">清空学生会同时删除全部提交记录和图片，且不可恢复；清空前请先导出需要的资料。</view>
+    <button class="button-quiet danger-outline" loading="{{clearing}}" disabled="{{clearing}}" bindtap="clearAllStudents">清空全部学生</button>
+  </view>
+
+  <view class="card section-card">
+    <button class="button-quiet" bindtap="logout">退出登录</button>
+  </view>
+
   <admin-nav active="profile" />
 </view>

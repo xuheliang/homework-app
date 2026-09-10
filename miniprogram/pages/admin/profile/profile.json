@@ -1,4 +1,6 @@
 {
   "navigationBarTitleText": "我的",
-  "usingComponents": { "admin-nav": "/components/admin-nav/admin-nav" }
+  "usingComponents": {
+    "admin-nav": "/components/admin-nav/admin-nav"
+  }
 }

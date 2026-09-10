@@ -12,7 +12,8 @@
     "pages/admin/import/import",
     "pages/admin/compose/compose",
     "pages/admin/status/status",
-    "pages/admin/review/review"
+    "pages/admin/review/review",
+    "pages/admin/cleanup/cleanup"
   ],
   "window": {
     "navigationBarTitleText": "邹邹作业栏",

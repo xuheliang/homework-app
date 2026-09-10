@@ -1,0 +1,28 @@
+<view class="page-shell">
+  <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+
+  <view class="card section-card">
+    <view class="section-title">按截止月份清理作业</view>
+    <view class="hint muted">只能清理已完整过去的月份（北京时间）。清理会删除该月截止的作业、提交记录和全部图片，不可恢复。</view>
+
+    <picker mode="selector" range="{{months}}" value="{{monthIndex}}" bindchange="onMonthChange">
+      <view class="field picker-line">
+        <text>截止月份</text>
+        <text class="muted">{{month}} ›</text>
+      </view>
+    </picker>
+
+    <button class="button-quiet preview-button" bindtap="previewMonth">预览清理范围</button>
+  </view>
+
+  <view class="card section-card" wx:if="{{preview}}">
+    <view class="section-title">{{month}} 清理预览</view>
+    <view class="preview-lines">
+      <view class="preview-line">{{preview.assignments}} 项作业 · {{preview.targets}} 人次 · {{preview.submissions}} 次提交</view>
+      <view class="preview-line muted">{{preview.originals}} 张原图 + {{preview.thumbnails}} 张缩略图 · {{bytesText}}</view>
+    </view>
+    <view class="hint muted">如确认清理，请在下方输入 {{confirmText}}。</view>
+    <input class="field confirm-input" placeholder="输入确认文字" value="{{confirmInput}}" bindinput="onConfirmInput" />
+    <button class="button-primary danger-button" loading="{{deleting}}" disabled="{{deleting || confirmInput !== confirmText}}" bindtap="deleteMonth">永久清理</button>
+  </view>
+</view>
