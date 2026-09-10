@@ -1,0 +1,5 @@
+<view class="admin-nav safe-bottom">
+  <view class="admin-nav-item {{active === 'home' ? 'on' : ''}}" data-key="home" bindtap="go">任务</view>
+  <view class="admin-nav-item {{active === 'students' ? 'on' : ''}}" data-key="students" bindtap="go">班级</view>
+  <view class="admin-nav-item {{active === 'profile' ? 'on' : ''}}" data-key="profile" bindtap="go">我的</view>
+</view>

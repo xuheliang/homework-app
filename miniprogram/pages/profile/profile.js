@@ -1,4 +1,5 @@
 const { validatePasswordChange, validateSecurityAnswer } = require("../../utils/forms");
+const { ensureStudentSession } = require("../../utils/admin-guard");
 
 const BASE_QUESTION_OPTIONS = [
   { id: 1, label: "爸爸的名字" },
@@ -21,6 +22,7 @@ Page({
   },
   onShow() {
     const session = getApp().globalData.session;
+    if (!ensureStudentSession(session)) return;
     this.applyUser(session.user());
     const api = getApp().globalData.api;
     api.request({ path: "/api/me" }).then((result) => {

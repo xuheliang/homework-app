@@ -17,6 +17,11 @@ Page({
       wx.reLaunch({ url: "/pages/login/login" });
       return;
     }
+    // 冷启动入口是学生首页，管理员会话在这里分流到管理端。
+    if ((session.user() || {}).role === "admin") {
+      wx.reLaunch({ url: "/pages/admin/home/home" });
+      return;
+    }
     this.setData({ name: (session.user() || {}).name || "同学" });
     if (Date.now() - this.data.lastLoadedAt > 30_000) this.load(false);
   },

@@ -2,7 +2,11 @@ Page({
   data: { name: "", password: "", loading: false, error: "" },
   onLoad() {
     const { session } = getApp().globalData;
-    if (session.token()) wx.switchTab({ url: "/pages/assignments/assignments" });
+    if (session.token()) this.redirectAfterLogin((session.user() || {}).role);
+  },
+  redirectAfterLogin(role) {
+    if (role === "admin") wx.reLaunch({ url: "/pages/admin/home/home" });
+    else wx.switchTab({ url: "/pages/assignments/assignments" });
   },
   updateField(event) {
     this.setData({ [event.currentTarget.dataset.field]: event.detail.value, error: "" });
@@ -28,7 +32,7 @@ Page({
       });
       session.save(result);
       this.setData({ password: "" });
-      wx.switchTab({ url: "/pages/assignments/assignments" });
+      this.redirectAfterLogin(result.user.role);
     } catch (error) {
       this.setData({ error: error.status === 401 ? "姓名或密码不正确" : error.message });
     } finally {

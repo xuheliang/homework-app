@@ -5,7 +5,10 @@
     "pages/profile/profile",
     "pages/login/login",
     "pages/assignment-detail/assignment-detail",
-    "pages/reset-password/reset-password"
+    "pages/reset-password/reset-password",
+    "pages/admin/home/home",
+    "pages/admin/students/students",
+    "pages/admin/profile/profile"
   ],
   "window": {
     "navigationBarTitleText": "邹邹作业栏",

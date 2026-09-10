@@ -1,0 +1,16 @@
+.admin-nav {
+  display: flex;
+  background: #ffffff;
+  border-top: 1rpx solid #dceef3;
+}
+.admin-nav-item {
+  flex: 1;
+  height: 100rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26rpx;
+  font-weight: 650;
+  color: #66838f;
+}
+.admin-nav-item.on { color: #087ea4; }

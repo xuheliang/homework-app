@@ -1,4 +1,5 @@
 const { formatBeijingTime } = require("../../utils/assignments");
+const { ensureStudentSession } = require("../../utils/admin-guard");
 
 const labels = {
   feedback_updated: "老师有新批注",
@@ -9,7 +10,10 @@ const labels = {
 
 Page({
   data: { loading: true, error: "", reminders: [], unreadCount: 0 },
-  onShow() { this.load(); },
+  onShow() {
+    if (!ensureStudentSession(getApp().globalData.session)) return;
+    this.load();
+  },
   async onPullDownRefresh() {
     await this.load();
     wx.stopPullDownRefresh();

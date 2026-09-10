@@ -2,13 +2,13 @@
   <view class="aura aura-one"></view><view class="aura aura-two"></view>
   <view class="brand">
     <image class="logo" src="/assets/logo.png" mode="aspectFill"></image>
-    <view class="eyebrow">学生端</view>
+    <view class="eyebrow">老师学生通用</view>
     <view class="brand-name">邹邹作业栏</view>
     <view class="brand-note">看作业、交图片、收批注，一处完成</view>
   </view>
   <view class="login-card card">
     <view class="welcome">欢迎回来</view>
-    <view class="hint">使用老师发给你的姓名账号登录</view>
+    <view class="hint">学生用姓名账号，老师用管理员账号</view>
     <input class="field input" placeholder="姓名" value="{{name}}" data-field="name" bindinput="updateField" maxlength="30" />
     <input class="field input" placeholder="密码" value="{{password}}" data-field="password" bindinput="updateField" password />
     <view class="error-text error" wx:if="{{error}}">{{error}}</view>

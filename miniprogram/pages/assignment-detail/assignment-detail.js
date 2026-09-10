@@ -29,6 +29,21 @@ Page({
     error: "",
   },
   onLoad(options) {
+    const { session } = getApp().globalData;
+    if ((session.user() || {}).role === "admin") {
+      // 管理员误入学生作业页时，直接带到对应作业的提交情况。
+      const requested = Number(options.id);
+      wx.reLaunch({
+        url: Number.isInteger(requested) && requested > 0
+          ? `/pages/admin/status/status?id=${requested}`
+          : "/pages/admin/home/home",
+      });
+      return;
+    }
+    if (!session.token()) {
+      wx.reLaunch({ url: "/pages/login/login" });
+      return;
+    }
     const assignmentId = Number(options.id);
     if (!Number.isInteger(assignmentId) || assignmentId <= 0) {
       this.setData({ loading: false, error: "作业编号无效" });
