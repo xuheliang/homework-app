@@ -1,1 +1,27 @@
-/* 任务清单页样式在实现阶段补充。 */
+.admin-page { padding-bottom: 0; }
+.error { margin: 0 8rpx 22rpx; }
+
+.compose-entry { display: flex; justify-content: space-between; align-items: center; padding: 30rpx 28rpx; }
+.hint { margin-top: 10rpx; font-size: 23rpx; }
+.compose-mark { width: 72rpx; height: 72rpx; line-height: 68rpx; text-align: center; border-radius: 22rpx; background: #087ea4; color: #fff; font-size: 44rpx; font-weight: 650; }
+
+.filters { display: flex; gap: 10rpx; margin-top: 26rpx; padding: 8rpx; border-radius: 22rpx; background: #e5f3f6; }
+.filter { flex: 1; min-height: 72rpx; line-height: 72rpx; text-align: center; border-radius: 16rpx; color: #587580; font-size: 26rpx; }
+.filter.active { background: #fff; color: #087ea4; box-shadow: 0 6rpx 18rpx rgba(8, 90, 115, .1); font-weight: 700; }
+.summary { margin: 18rpx 8rpx 0; font-size: 24rpx; }
+
+.assignment { margin-top: 20rpx; padding: 28rpx; }
+.card-top { display: flex; justify-content: space-between; align-items: center; }
+.due { font-size: 23rpx; }
+.content { margin-top: 20rpx; font-size: 32rpx; font-weight: 650; line-height: 1.55; }
+.meta { display: flex; gap: 30rpx; margin-top: 18rpx; font-size: 24rpx; }
+
+.due-editor { margin-top: 22rpx; padding: 20rpx; border-radius: 18rpx; background: #f6fbfd; }
+.editor-picker { display: inline-block; }
+.editor-field { min-height: 72rpx; line-height: 72rpx; padding: 0 26rpx; margin: 0 14rpx 14rpx 0; border: 2rpx solid #cee6ec; border-radius: 14rpx; background: #fff; font-size: 26rpx; }
+.editor-buttons { display: flex; gap: 14rpx; }
+.editor-button { flex: 1; min-height: 72rpx; margin: 0; font-size: 26rpx; }
+
+.action-row { display: flex; flex-wrap: wrap; gap: 14rpx; margin-top: 24rpx; }
+.action-button { min-height: 68rpx; margin: 0; padding: 0 26rpx; font-size: 25rpx; line-height: 64rpx; }
+.action-button.danger { color: #be3f4b; border-color: #efc9ce; }

@@ -1,0 +1,83 @@
+<view class="page-shell">
+  <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+
+  <view class="card section-card">
+    <view class="section-title">作业内容</view>
+    <textarea class="field content-input" placeholder="例如：完成练习册第 12 页并拍照上传" value="{{content}}" maxlength="500" bindinput="onContentInput" />
+    <view class="picker-row">
+      <picker class="due-picker" mode="date" value="{{dueDate}}" bindchange="onDueDate">
+        <view class="picker-box"><text class="muted label">完成日期</text><text>{{dueDate || '选择日期'}}</text></view>
+      </picker>
+      <picker class="due-picker" mode="time" value="{{dueTime}}" bindchange="onDueTime">
+        <view class="picker-box"><text class="muted label">完成时间</text><text>{{dueTime || '选择时间'}}</text></view>
+      </picker>
+    </view>
+    <view class="hint muted">到期后仍可补交，系统会标记迟交。</view>
+  </view>
+
+  <view class="card section-card">
+    <view class="section-title">指定班级</view>
+    <view class="class-chips" wx:if="{{classes.length}}">
+      <view
+        wx:for="{{classes}}"
+        wx:key="id"
+        class="class-chip {{selectedClassIds.indexOf(item.id) > -1 ? 'on' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="toggleClass"
+      >{{item.name}} · {{item.studentCount}}</view>
+    </view>
+    <view class="hint muted" wx:else>还没有班级，可直接勾选学生或先到「班级」页创建。</view>
+
+    <view class="label-row">
+      <view class="sub-title">最终学生（可增减）</view>
+      <view class="link-action" bindtap="toggleAllStudents">全选 / 清空</view>
+    </view>
+    <view class="groups">
+      <view class="group" wx:for="{{groups}}" wx:for-item="group" wx:key="key">
+        <view class="group-label muted">{{group.label}}</view>
+        <view
+          wx:for="{{group.students}}"
+          wx:for-item="student"
+          wx:key="id"
+          class="student-check {{student.checked ? 'on' : ''}}"
+          data-id="{{student.id}}"
+          bindtap="toggleStudent"
+        >
+          <view class="check-mark">{{student.checked ? '✓' : ''}}</view>
+          <text>{{student.displayName}}</text>
+        </view>
+      </view>
+      <view class="hint muted" wx:if="{{!students.length}}">还没有学生，请先到「班级」页添加。</view>
+    </view>
+  </view>
+
+  <view class="card section-card">
+    <view class="label-row">
+      <view class="section-title">简答题（可选）</view>
+      <view class="link-action" bindtap="addQuestion">＋ 添加题目</view>
+    </view>
+    <view class="hint muted">最多 20 道，可逐题设置必答和字数上限。</view>
+    <view class="question-card" wx:for="{{questions}}" wx:key="index">
+      <view class="question-head">
+        <view class="sub-title">第 {{index + 1}} 题</view>
+        <view class="link-action danger" data-index="{{index}}" bindtap="removeQuestion">移除</view>
+      </view>
+      <textarea class="field question-input" placeholder="题目，如：说说你的解题思路" value="{{item.prompt}}" maxlength="500" data-index="{{index}}" bindinput="onQuestionInput" />
+      <view class="question-options">
+        <view class="option">
+          <text class="muted option-label">答案上限（1–2000 字）</text>
+          <input class="field option-input" type="number" value="{{item.maxChars}}" data-index="{{index}}" bindinput="onMaxCharsInput" />
+        </view>
+        <view class="option">
+          <text class="muted option-label">必答</text>
+          <switch checked="{{item.required}}" data-index="{{index}}" bindchange="onRequiredChange" color="#087ea4" />
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view class="submit-bar safe-bottom">
+    <view class="muted target-count">将布置给 {{targetCount}} 名学生</view>
+    <button class="button-primary submit-button" loading="{{submitting}}" disabled="{{submitting || loading}}" bindtap="submit">发布作业</button>
+  </view>
+</view>

@@ -1,4 +1,9 @@
 {
   "navigationBarTitleText": "任务清单",
-  "usingComponents": { "admin-nav": "/components/admin-nav/admin-nav" }
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "admin-nav": "/components/admin-nav/admin-nav",
+    "empty-state": "/components/empty-state/empty-state",
+    "status-pill": "/components/status-pill/status-pill"
+  }
 }

@@ -376,8 +376,182 @@ describe("admin mini program page controllers", () => {
   });
 });
 
-describe("role guards on student pages", () => {
-  it("sends an administrator away from the student home, reminders, and detail pages", async () => {
+describe("admin assignment pages", () => {
+  function assignmentApi() {
+    return {
+      request: vi.fn(async ({ path }) => {
+        if (path === "/api/assignments?scope=current") {
+          return { assignments: [
+            {
+              id: 21, content: "朗读课文", dueAt: Date.UTC(2026, 8, 12, 12),
+              status: "published", total: 3, submitted: 1, missing: 2,
+            },
+            {
+              id: 22, content: "背单词", dueAt: Date.UTC(2026, 7, 30, 12),
+              status: "archived", total: 3, submitted: 3, missing: 0,
+            },
+          ] };
+        }
+        if (path === "/api/assignments?scope=archived") return { assignments: [] };
+        if (path === "/api/admin/assignments/21/state") return { assignment: {} };
+        if (path === "/api/admin/assignments/21") return { assignment: {} };
+        if (path === "/api/admin/assignments/22") return {};
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+    };
+  }
+
+  it("lists assignments with badges, summary, and both scopes", async () => {
+    const api = assignmentApi();
+    const page = registerPage("admin/home/home.js", {
+      globalData: { api, session: adminSession() },
+    });
+    await page.load();
+
+    expect(page.data.assignments[0]).toEqual(expect.objectContaining({
+      statusLabel: "已发布",
+      statusTone: "blue",
+      dueText: "09月12日 20:00",
+      actions: [{ action: "withdraw", label: "撤销" }, { action: "archive", label: "归档" }],
+      canEditDue: true,
+    }));
+    expect(page.data.assignments[1].actions).toEqual([
+      { action: "unarchive", label: "取消归档" },
+      { action: "delete", label: "永久删除", danger: true },
+    ]);
+    expect(page.data.summaryText).toBe("2 项任务 · 待收 2 份");
+
+    page.changeScope({ currentTarget: { dataset: { scope: "archived" } } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/assignments?scope=archived",
+    }));
+  });
+
+  it("asks for confirmation before state changes and edits the due time inline", async () => {
+    const api = assignmentApi();
+    const page = registerPage("admin/home/home.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: modalConfirm() });
+    await page.load();
+
+    await page.changeState({ currentTarget: { dataset: { id: 21, action: "withdraw" } } });
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/assignments/21/state",
+      method: "PATCH",
+      data: { action: "withdraw" },
+    }));
+
+    page.startEditDue({ currentTarget: { dataset: { id: 21 } } });
+    expect(page.data.editingId).toBe(21);
+    expect(page.data.editDate).toBe("2026-09-12");
+    expect(page.data.editTime).toBe("20:00");
+    page.onEditDate({ detail: { value: "2026-09-15" } });
+    page.onEditTime({ detail: { value: "08:30" } });
+    await page.saveDue();
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/assignments/21",
+      method: "PATCH",
+      data: { dueAt: "2026-09-15T00:30:00.000Z" },
+    }));
+    expect(page.data.editingId).toBe(null);
+  });
+
+  it("deletes archived work behind two consecutive confirmations", async () => {
+    const api = assignmentApi();
+    const confirm = vi.fn()
+      .mockImplementationOnce(({ success }) => success({ confirm: true }))
+      .mockImplementationOnce(({ success }) => success({ confirm: true }));
+    const page = registerPage("admin/home/home.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: confirm });
+    await page.load();
+
+    await page.changeState({ currentTarget: { dataset: { id: 22, action: "delete" } } });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/assignments/22",
+      method: "DELETE",
+      data: JSON.stringify({ confirm: "DELETE_ARCHIVED_ASSIGNMENT" }),
+    }));
+
+    const cancelled = vi.fn(({ success }) => success({ confirm: false }));
+    const guarded = registerPage("admin/home/home.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: cancelled });
+    await guarded.load();
+    await guarded.changeState({ currentTarget: { dataset: { id: 22, action: "delete" } } });
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    const deletions = api.request.mock.calls.filter(([options]) => options.method === "DELETE");
+    expect(deletions).toHaveLength(1);
+  });
+
+  it("composes an assignment with class and student targets after validation", async () => {
+    const api = classRouterApi({
+      "/api/admin/assignments": vi.fn(async () => ({ assignment: { id: 99 } })),
+    });
+    const page = registerPage("admin/compose/compose.js", {
+      globalData: { api, session: adminSession() },
+    });
+    await page.load();
+
+    expect(page.data.dueTime).toBe("20:00");
+    expect(page.data.groups).toHaveLength(2);
+    expect(page.data.groups[0]).toEqual(expect.objectContaining({ label: "未分组 · 1 人" }));
+
+    page.toggleStudent({ currentTarget: { dataset: { id: 12 } } });
+    expect(page.data.targetCount).toBe(1);
+    // 勾选班级后，班里未勾选的学生会被排除（与网页端一致）。
+    page.toggleClass({ currentTarget: { dataset: { id: 1 } } });
+    expect(page.data.targetCount).toBe(1);
+    page.toggleStudent({ currentTarget: { dataset: { id: 11 } } });
+    expect(page.data.targetCount).toBe(2);
+
+    page.setData({ content: " 完成练习册 ", dueDate: "2026-09-11", dueTime: "" });
+    await page.submit();
+    expect(page.data.error).toBe("请选择完成时间");
+
+    page.setData({ dueTime: "20:00" });
+    page.addQuestion();
+    page.onQuestionInput({ currentTarget: { dataset: { index: 0 } }, detail: { value: "怎么想的？" } });
+    page.onMaxCharsInput({ currentTarget: { dataset: { index: 0 } }, detail: { value: "0" } });
+    await page.submit();
+    expect(page.data.error).toBe("第 1 道题的答案上限需为 1–2000");
+
+    page.onMaxCharsInput({ currentTarget: { dataset: { index: 0 } }, detail: { value: "200" } });
+    await page.submit();
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/assignments",
+      method: "POST",
+      data: {
+        content: "完成练习册",
+        dueAt: "2026-09-11T12:00:00.000Z",
+        questions: [{ prompt: "怎么想的？", required: true, maxChars: 200 }],
+        classIds: [1],
+        includeStudentIds: [12],
+        excludeStudentIds: [],
+      },
+    }));
+  });
+
+  it("refuses to publish without any target", async () => {
+    const api = classRouterApi();
+    const page = registerPage("admin/compose/compose.js", {
+      globalData: { api, session: adminSession() },
+    });
+    await page.load();
+    page.setData({ content: "作业", dueDate: "2026-09-11", dueTime: "20:00" });
+
+    await page.submit();
+
+    expect(page.data.error).toBe("请至少选择一个班级或一名学生");
+    const published = api.request.mock.calls
+      .filter(([options]) => options.path === "/api/admin/assignments");
+    expect(published).toHaveLength(0);
+  });
+});
+
+describe("role guards on student pages", () => {  it("sends an administrator away from the student home, reminders, and detail pages", async () => {
     const api = { request: vi.fn() };
     const app = { globalData: { api, session: adminSession() } };
 

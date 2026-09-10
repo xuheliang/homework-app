@@ -1,4 +1,58 @@
-<view class="page-shell">
+<view class="page-shell admin-page">
   <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+
+  <view class="card compose-entry" bindtap="goCompose">
+    <view>
+      <view class="section-title">布置新作业</view>
+      <view class="hint muted">一句话内容 + 截止时间 + 可选简答题</view>
+    </view>
+    <view class="compose-mark">＋</view>
+  </view>
+
+  <view class="filters">
+    <view class="filter {{scope === 'current' ? 'active' : ''}}" data-scope="current" bindtap="changeScope">当前任务</view>
+    <view class="filter {{scope === 'archived' ? 'active' : ''}}" data-scope="archived" bindtap="changeScope">历史归档</view>
+  </view>
+  <view class="summary muted" wx:if="{{summaryText}}">{{summaryText}}</view>
+
+  <view class="assignment card" wx:for="{{assignments}}" wx:key="id">
+    <view class="card-top">
+      <status-pill label="{{item.statusLabel}}" tone="{{item.statusTone}}" />
+      <view class="muted due">截止 {{item.dueText}}</view>
+    </view>
+    <view class="content" data-id="{{item.id}}" bindtap="openStatus">{{item.content}}</view>
+    <view class="meta muted">
+      <text>已交 {{item.submitted}} / 共 {{item.total}} 人</text>
+      <text wx:if="{{item.missing}}">未交 {{item.missing}}</text>
+    </view>
+
+    <view class="due-editor" wx:if="{{editingId === item.id}}">
+      <picker class="editor-picker" mode="date" value="{{editDate}}" bindchange="onEditDate">
+        <view class="editor-field">{{editDate}}</view>
+      </picker>
+      <picker class="editor-picker" mode="time" value="{{editTime}}" bindchange="onEditTime">
+        <view class="editor-field">{{editTime}}</view>
+      </picker>
+      <view class="editor-buttons">
+        <button class="button-quiet editor-button" bindtap="cancelEditDue">取消</button>
+        <button class="button-primary editor-button" bindtap="saveDue">保存</button>
+      </view>
+    </view>
+
+    <view class="action-row">
+      <button class="button-quiet action-button" data-id="{{item.id}}" bindtap="openStatus">查看提交</button>
+      <block wx:for="{{item.actions}}" wx:for-item="action" wx:key="action">
+        <button
+          class="button-quiet action-button {{action.danger ? 'danger' : ''}}"
+          data-id="{{item.id}}"
+          data-action="{{action.action}}"
+          bindtap="changeState"
+        >{{action.label}}</button>
+      </block>
+      <button wx:if="{{item.canEditDue}}" class="button-quiet action-button" data-id="{{item.id}}" bindtap="startEditDue">改截止</button>
+    </view>
+  </view>
+
+  <empty-state wx:if="{{!loading && !assignments.length}}" title="{{scope === 'current' ? '当前没有任务' : '还没有归档任务'}}" description="点上方卡片布置第一份作业" />
   <admin-nav active="home" />
 </view>

@@ -1,0 +1,38 @@
+.error { margin: 0 8rpx 22rpx; }
+.section-card { margin-bottom: 24rpx; padding: 30rpx 28rpx; }
+.hint { margin: 16rpx 4rpx; font-size: 23rpx; line-height: 1.6; }
+
+.content-input { width: 100%; min-height: 180rpx; margin-top: 24rpx; padding: 22rpx 26rpx; box-sizing: border-box; font-size: 28rpx; }
+.picker-row { display: flex; gap: 16rpx; margin-top: 20rpx; }
+.due-picker { flex: 1; }
+.picker-box { display: flex; flex-direction: column; gap: 8rpx; padding: 18rpx 24rpx; border: 2rpx solid #cee6ec; border-radius: 18rpx; background: #fbfeff; font-size: 30rpx; font-weight: 650; }
+.picker-box .label { font-size: 22rpx; font-weight: 400; }
+
+.class-chips { display: flex; flex-wrap: wrap; gap: 14rpx; margin-top: 24rpx; }
+.class-chip { padding: 12rpx 24rpx; border-radius: 999rpx; background: #f0f8fa; color: #46626d; font-size: 25rpx; }
+.class-chip.on { background: #087ea4; color: #fff; font-weight: 650; }
+
+.label-row { display: flex; justify-content: space-between; align-items: center; margin-top: 30rpx; }
+.sub-title { font-size: 28rpx; font-weight: 650; }
+.link-action { color: #087ea4; font-size: 25rpx; font-weight: 650; }
+.link-action.danger { color: #be3f4b; }
+
+.groups { margin-top: 16rpx; }
+.group { margin-bottom: 12rpx; }
+.group-label { margin: 14rpx 4rpx 10rpx; font-size: 23rpx; }
+.student-check { display: inline-flex; align-items: center; gap: 12rpx; margin: 0 14rpx 14rpx 0; padding: 12rpx 22rpx 12rpx 14rpx; border: 2rpx solid #dceef3; border-radius: 999rpx; background: #fff; font-size: 26rpx; }
+.student-check.on { border-color: #087ea4; background: #eaf6fa; color: #087ea4; font-weight: 650; }
+.check-mark { width: 40rpx; height: 40rpx; line-height: 40rpx; text-align: center; border-radius: 50%; background: #e5f0f3; color: #087ea4; font-size: 24rpx; font-weight: 700; }
+.student-check.on .check-mark { background: #087ea4; color: #fff; }
+
+.question-card { margin-top: 20rpx; padding: 22rpx; border: 1rpx solid #e2eff4; border-radius: 20rpx; background: #fbfeff; }
+.question-head { display: flex; justify-content: space-between; align-items: center; }
+.question-input { width: 100%; min-height: 120rpx; margin-top: 16rpx; padding: 18rpx 22rpx; box-sizing: border-box; font-size: 27rpx; }
+.question-options { display: flex; justify-content: space-between; align-items: center; gap: 20rpx; margin-top: 16rpx; }
+.option { display: flex; align-items: center; gap: 14rpx; }
+.option-label { font-size: 23rpx; }
+.option-input { min-height: 72rpx; width: 160rpx; text-align: center; font-size: 27rpx; }
+
+.submit-bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 22rpx; padding: 20rpx 28rpx; background: rgba(255, 255, 255, .96); border-top: 1rpx solid #dceef3; }
+.target-count { font-size: 24rpx; }
+.submit-button { flex: 1; margin: 0; }
