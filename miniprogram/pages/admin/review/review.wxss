@@ -14,4 +14,5 @@
 .question-prompt { font-size: 28rpx; font-weight: 650; line-height: 1.5; }
 .student-answer { margin-top: 12rpx; padding: 18rpx 22rpx; border-radius: 14rpx; background: #f6fbfd; font-size: 26rpx; line-height: 1.6; }
 .comment-input { width: 100%; min-height: 130rpx; margin-top: 16rpx; padding: 18rpx 22rpx; box-sizing: border-box; font-size: 26rpx; }
+.image-comment-input { margin-top: 22rpx; }
 .overall-input { margin-top: 22rpx; min-height: 170rpx; }

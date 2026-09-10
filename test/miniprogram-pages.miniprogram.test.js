@@ -229,4 +229,46 @@ describe("student mini program page controllers", () => {
       url: "wxfile://usr/submission-7-9-thumbnail.jpg",
     }]);
   });
+
+  it("maps the photo comment, overall comment, and per-question comments onto the detail page", async () => {
+    const api = { request: vi.fn(async ({ path }) => {
+      if (path === "/api/assignments") {
+        return { assignments: [{
+          id: 7,
+          dueAt: Date.UTC(2026, 8, 12, 12),
+          content: "朗读并拍照",
+          questions: [
+            { id: 31, prompt: "读后感？", required: true, maxChars: 200 },
+            { id: 32, prompt: "最喜欢的角色？", required: false, maxChars: 100 },
+          ],
+          submission: {
+            id: 3, submittedAt: Date.UTC(2026, 8, 11, 4), isLate: false, version: 2,
+            answers: [{ questionId: 31, answer: "很有感染力" }],
+            feedback: {
+              overallComment: "整体完成认真",
+              imageComment: "第 1 张拍得清楚",
+              questionComments: [{ questionId: 31, comment: "感受写得很具体" }],
+              isStale: true,
+            },
+          },
+        }] };
+      }
+      if (path === "/api/submissions/3/image-links?kind=thumbnail") return { images: [] };
+      throw new Error(`Unexpected request: ${path}`);
+    }) };
+    const page = registerPage("assignment-detail/assignment-detail.js", {
+      globalData: { api, session: {} },
+    });
+    page.setData({ assignmentId: 7 });
+
+    await page.load();
+
+    expect(page.data.hasFeedback).toBe(true);
+    expect(page.data.feedbackStale).toBe(true);
+    expect(page.data.imageComment).toBe("第 1 张拍得清楚");
+    expect(page.data.overallComment).toBe("整体完成认真");
+    expect(page.data.answers).toEqual({ 31: "很有感染力" });
+    expect(page.data.assignment.questions.map((question) => question.feedbackComment))
+      .toEqual(["感受写得很具体", ""]);
+  });
 });

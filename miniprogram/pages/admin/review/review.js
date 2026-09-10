@@ -13,6 +13,7 @@ Page({
     images: [],
     questions: [],
     overallComment: "",
+    imageComment: "",
     saving: false,
     loading: true,
     error: "",
@@ -58,6 +59,7 @@ Page({
         },
         submissionId: submission.id,
         overallComment: feedback.overallComment || "",
+        imageComment: feedback.imageComment || "",
         questions: (result.assignment.questions || []).map((question) => ({
           id: question.id,
           prompt: question.prompt,
@@ -118,6 +120,10 @@ Page({
     this.setData({ overallComment: event.detail.value, error: "" });
   },
 
+  onImageCommentInput(event) {
+    this.setData({ imageComment: event.detail.value, error: "" });
+  },
+
   onCommentInput(event) {
     const id = Number(event.currentTarget.dataset.id);
     this.setData({
@@ -135,6 +141,11 @@ Page({
       this.setData({ error: "总评不能超过 2000 个字符" });
       return;
     }
+    const imageComment = this.data.imageComment;
+    if (answerLength(imageComment) > 2000) {
+      this.setData({ error: "批注不能超过 2000 个字符" });
+      return;
+    }
     const questionComments = [];
     for (const question of this.data.questions) {
       if (answerLength(question.comment) > 2000) {
@@ -149,7 +160,7 @@ Page({
       await api.request({
         path: `/api/admin/submissions/${this.data.submissionId}/feedback`,
         method: "PUT",
-        data: { expectedVersion: this.expectedVersion, overallComment, questionComments },
+        data: { expectedVersion: this.expectedVersion, overallComment, imageComment, questionComments },
         header: JSON_HEADER,
       });
       wx.showToast({ icon: "none", title: "批注已保存，学生会收到提醒" });

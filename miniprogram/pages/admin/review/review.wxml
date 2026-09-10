@@ -18,6 +18,14 @@
         bindtap="previewImage"
       />
     </view>
+    <textarea
+      wx:if="{{images.length}}"
+      class="field comment-input image-comment-input"
+      placeholder="图片批注（可选）"
+      value="{{imageComment}}"
+      maxlength="2000"
+      bindinput="onImageCommentInput"
+    />
   </view>
 
   <view class="card section-card" wx:if="{{questions.length}}">

@@ -8,14 +8,24 @@
       <view class="late" wx:if="{{assignment.submission && assignment.submission.isLate}}">本次记录为补交</view>
     </view>
 
-    <view class="section" wx:if="{{assignment.submission}}">
+    <view class="card section-card" wx:if="{{assignment.submission}}">
       <view class="section-head"><view class="section-title">已提交内容</view><status-pill label="第 {{assignment.submission.version}} 版" tone="green" /></view>
       <view class="submitted-grid">
         <image class="submitted-image" wx:for="{{submittedImages}}" wx:key="imageId" src="{{item.url}}" mode="aspectFill" data-index="{{index}}" bindtap="previewSubmitted" />
       </view>
-      <view class="feedback card" wx:if="{{assignment.submission.feedback}}">
-        <view class="feedback-title">老师批注 <text wx:if="{{assignment.submission.feedback.isStale}}">· 针对上一次提交</text></view>
-        <view class="feedback-text" wx:if="{{assignment.submission.feedback.overallComment}}">{{assignment.submission.feedback.overallComment}}</view>
+      <view class="photo-comment" wx:if="{{imageComment}}">图片批注：{{imageComment}}</view>
+    </view>
+
+    <view class="card section-card">
+      <view class="section-head"><view class="section-title">上传作业图片</view><text class="muted count">{{images.length}} / 12</text></view>
+      <view class="muted upload-note">按选择顺序提交；单张失败可以重试。重新提交会整体替换上一版。</view>
+      <view class="image-grid">
+        <view class="image-wrap" wx:for="{{images}}" wx:key="uploadKey">
+          <image class="draft-image" src="{{item.tempFilePath}}" mode="aspectFill"></image>
+          <view class="image-status {{item.status}}">{{item.status === 'success' ? '已上传' : item.status === 'uploading' ? '上传中' : item.status === 'error' ? '失败' : '等待'}}</view>
+          <view class="image-actions"><text wx:if="{{item.status === 'error'}}" data-index="{{index}}" bindtap="retryImage">重试</text><text data-index="{{index}}" bindtap="removeImage">删除</text></view>
+        </view>
+        <view class="add-image" wx:if="{{images.length < 12}}" bindtap="chooseImages"><text class="plus">＋</text><text>选择图片</text></view>
       </view>
     </view>
 
@@ -29,18 +39,11 @@
       </view>
     </view>
 
-    <view class="section">
-      <view class="section-head"><view class="section-title">上传作业图片</view><text class="muted count">{{images.length}} / 12</text></view>
-      <view class="muted upload-note">按选择顺序提交；单张失败可以重试。重新提交会整体替换上一版。</view>
-      <view class="image-grid">
-        <view class="image-wrap" wx:for="{{images}}" wx:key="uploadKey">
-          <image class="draft-image" src="{{item.tempFilePath}}" mode="aspectFill"></image>
-          <view class="image-status {{item.status}}">{{item.status === 'success' ? '已上传' : item.status === 'uploading' ? '上传中' : item.status === 'error' ? '失败' : '等待'}}</view>
-          <view class="image-actions"><text wx:if="{{item.status === 'error'}}" data-index="{{index}}" bindtap="retryImage">重试</text><text data-index="{{index}}" bindtap="removeImage">删除</text></view>
-        </view>
-        <view class="add-image" wx:if="{{images.length < 12}}" bindtap="chooseImages"><text class="plus">＋</text><text>选择图片</text></view>
-      </view>
-      <button class="button-primary submit" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submitAssignment">{{assignment.submission ? '重新提交整份作业' : '确认提交作业'}}</button>
+    <button class="button-primary submit" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submitAssignment">{{assignment.submission ? '重新提交整份作业' : '确认提交作业'}}</button>
+
+    <view class="card section-card feedback-card" wx:if="{{hasFeedback}}">
+      <view class="feedback-title">老师批注 <text wx:if="{{feedbackStale}}">· 针对上一次提交</text></view>
+      <view class="feedback-text" wx:if="{{overallComment}}">{{overallComment}}</view>
     </view>
   </block>
 </view>

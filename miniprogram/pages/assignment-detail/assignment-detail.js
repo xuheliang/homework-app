@@ -22,6 +22,10 @@ Page({
     answers: {},
     images: [],
     submittedImages: [],
+    hasFeedback: false,
+    feedbackStale: false,
+    imageComment: "",
+    overallComment: "",
     draftId: "",
     completionKey: "",
     loading: true,
@@ -58,9 +62,8 @@ Page({
       const result = await getApp().globalData.api.request({ path: "/api/assignments" });
       const assignment = (result.assignments || []).find((item) => item.id === this.data.assignmentId);
       if (!assignment) throw new Error("作业不存在或已撤回");
-      const questionComments = assignment.submission && assignment.submission.feedback
-        ? assignment.submission.feedback.questionComments || []
-        : [];
+      const feedback = assignment.submission ? assignment.submission.feedback || null : null;
+      const questionComments = feedback ? feedback.questionComments || [] : [];
       const displayAssignment = {
         ...assignment,
         dueText: formatBeijingTime(assignment.dueAt),
@@ -76,6 +79,10 @@ Page({
       this.setData({
         assignment: displayAssignment,
         answers,
+        hasFeedback: Boolean(feedback),
+        feedbackStale: Boolean(feedback && feedback.isStale),
+        imageComment: (feedback && feedback.imageComment) || "",
+        overallComment: (feedback && feedback.overallComment) || "",
       });
       if (assignment.submission) await this.loadSubmittedThumbnails(assignment.submission.id);
     } catch (error) {

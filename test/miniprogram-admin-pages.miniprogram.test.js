@@ -570,6 +570,7 @@ describe("admin submission status and review pages", () => {
             answers: [{ questionId: 31, answer: "列方程" }],
             feedback: {
               overallComment: "整体很好",
+              imageComment: "字迹工整",
               questionComments: [{ questionId: 31, comment: "步骤完整", reviewedVersion: 2 }],
               reviewedVersion: 2, isStale: true,
             },
@@ -651,6 +652,7 @@ describe("admin submission status and review pages", () => {
     }));
     expect(page.data.submissionId).toBe(41);
     expect(page.data.overallComment).toBe("整体很好");
+    expect(page.data.imageComment).toBe("字迹工整");
     expect(page.data.questions).toEqual([
       { id: 31, prompt: "怎么想的？", required: true, answer: "列方程", comment: "步骤完整" },
     ]);
@@ -662,6 +664,7 @@ describe("admin submission status and review pages", () => {
 
     page.onCommentInput({ currentTarget: { dataset: { id: 31 } }, detail: { value: "请补充验算" } });
     page.onOverallInput({ detail: { value: "整体不错" } });
+    page.onImageCommentInput({ detail: { value: "第 1 张拍得清楚" } });
     await page.save();
 
     expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
@@ -670,6 +673,7 @@ describe("admin submission status and review pages", () => {
       data: {
         expectedVersion: 2,
         overallComment: "整体不错",
+        imageComment: "第 1 张拍得清楚",
         questionComments: [{ questionId: 31, comment: "请补充验算" }],
       },
     }));
