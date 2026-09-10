@@ -10,7 +10,8 @@ function randomKey(prefix) {
 
 function chooseMedia(count) {
   return new Promise((resolve, reject) => {
-    wx.chooseMedia({ count, mediaType: ["image"], sourceType: ["album", "camera"], success: resolve, fail: reject });
+    // 锁定压缩图：原图动辄 3–10MB，会显著推高云存储容量与 CDN 流量的资源点消耗。
+    wx.chooseMedia({ count, mediaType: ["image"], sizeType: ["compressed"], sourceType: ["album", "camera"], success: resolve, fail: reject });
   });
 }
 

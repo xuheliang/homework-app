@@ -155,6 +155,7 @@ describe("student mini program page controllers", () => {
     });
 
     await page.chooseImages();
+    expect(chooseMedia).toHaveBeenCalledWith(expect.objectContaining({ sizeType: ["compressed"] }));
     expect(page.data.error).toBe("最多选择 12 张图片");
     page.setData({ images: [{ status: "uploading" }], submitting: false });
     expect(page.canSubmit()).toBe(false);
