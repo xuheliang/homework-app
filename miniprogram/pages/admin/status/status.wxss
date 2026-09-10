@@ -1,0 +1,19 @@
+.error { margin: 0 8rpx 22rpx; }
+.section-card { padding: 30rpx 28rpx; }
+.content { font-size: 32rpx; font-weight: 650; line-height: 1.55; }
+.meta { margin-top: 14rpx; font-size: 23rpx; }
+.stats { display: flex; gap: 16rpx; margin-top: 24rpx; }
+.stat { flex: 1; padding: 20rpx 0; border-radius: 18rpx; background: #f0f8fa; text-align: center; }
+.stat-num { display: block; font-size: 40rpx; font-weight: 760; }
+.stat-num.good { color: #217a4b; }
+.stat-num.bad { color: #be3f4b; }
+.stat-label { display: block; margin-top: 4rpx; font-size: 22rpx; }
+
+.filters { display: flex; gap: 10rpx; margin-top: 24rpx; padding: 8rpx; border-radius: 22rpx; background: #e5f3f6; }
+.filter { flex: 1; min-height: 68rpx; line-height: 68rpx; text-align: center; border-radius: 16rpx; color: #587580; font-size: 25rpx; }
+.filter.active { background: #fff; color: #087ea4; font-weight: 700; }
+
+.student-row { display: flex; justify-content: space-between; align-items: center; margin-top: 18rpx; padding: 26rpx 28rpx; }
+.quiet-row { opacity: .82; }
+.student-name { font-size: 30rpx; font-weight: 650; }
+.student-meta { margin-top: 6rpx; font-size: 23rpx; }

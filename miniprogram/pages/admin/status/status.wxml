@@ -1,0 +1,43 @@
+<view class="page-shell">
+  <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+
+  <view class="card section-card" wx:if="{{assignment}}">
+    <view class="content">{{assignment.content}}</view>
+    <view class="meta muted">截止 {{assignment.dueText}}（北京时间）</view>
+    <view class="stats">
+      <view class="stat">
+        <text class="stat-num">{{summary.total}}</text>
+        <text class="stat-label muted">全部</text>
+      </view>
+      <view class="stat">
+        <text class="stat-num good">{{summary.submitted}}</text>
+        <text class="stat-label muted">已交</text>
+      </view>
+      <view class="stat">
+        <text class="stat-num bad">{{summary.missing}}</text>
+        <text class="stat-label muted">未交</text>
+      </view>
+    </view>
+    <view class="filters">
+      <view class="filter {{filter === 'all' ? 'active' : ''}}" data-filter="all" bindtap="changeFilter">全部</view>
+      <view class="filter {{filter === 'submitted' ? 'active' : ''}}" data-filter="submitted" bindtap="changeFilter">已交</view>
+      <view class="filter {{filter === 'missing' ? 'active' : ''}}" data-filter="missing" bindtap="changeFilter">未交</view>
+    </view>
+  </view>
+
+  <view
+    class="student-row card {{item.hasSubmission ? '' : 'quiet-row'}}"
+    wx:for="{{visibleStudents}}"
+    wx:key="id"
+    data-id="{{item.id}}"
+    bindtap="openReview"
+  >
+    <view class="student-main">
+      <view class="student-name">{{item.name}}</view>
+      <view class="muted student-meta">{{item.classLabel}}{{item.submittedText ? ' · ' + item.submittedText : ''}}</view>
+    </view>
+    <status-pill label="{{item.hasSubmission ? '已交' : '未交'}}" tone="{{item.hasSubmission ? 'green' : 'red'}}" />
+  </view>
+
+  <empty-state wx:if="{{!loading && !visibleStudents.length && assignment}}" title="没有符合条件的学生" description="切换筛选条件试试" />
+</view>

@@ -10,7 +10,9 @@
     "pages/admin/students/students",
     "pages/admin/profile/profile",
     "pages/admin/import/import",
-    "pages/admin/compose/compose"
+    "pages/admin/compose/compose",
+    "pages/admin/status/status",
+    "pages/admin/review/review"
   ],
   "window": {
     "navigationBarTitleText": "邹邹作业栏",

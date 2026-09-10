@@ -1,0 +1,51 @@
+<view class="page-shell">
+  <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+
+  <view class="card section-card" wx:if="{{student}}">
+    <view class="student-head">
+      <view class="student-name">{{student.name}}</view>
+      <view class="muted student-meta">{{student.classLabel}} · {{student.submittedText}}</view>
+    </view>
+    <view class="stale-warning" wx:if="{{student.stale}}">学生已重新提交，当前显示的是上一版本批注；保存前请重新核对。</view>
+    <view class="image-grid" wx:if="{{images.length}}">
+      <image
+        wx:for="{{images}}"
+        wx:key="imageId"
+        class="grid-image"
+        src="{{item.url}}"
+        mode="aspectFill"
+        data-index="{{index}}"
+        bindtap="previewImage"
+      />
+    </view>
+  </view>
+
+  <view class="card section-card" wx:if="{{questions.length}}">
+    <view class="section-title">作答与批注</view>
+    <view class="question-block" wx:for="{{questions}}" wx:key="id">
+      <view class="question-prompt">{{index + 1}}. {{item.prompt}}{{item.required ? ' *' : ''}}</view>
+      <view class="student-answer">{{item.answer}}</view>
+      <textarea
+        class="field comment-input"
+        placeholder="本题批注（可选）"
+        value="{{item.comment}}"
+        maxlength="2000"
+        data-id="{{item.id}}"
+        bindinput="onCommentInput"
+      />
+    </view>
+  </view>
+
+  <view class="card section-card" wx:if="{{student}}">
+    <view class="section-title">老师总评</view>
+    <textarea
+      class="field comment-input overall-input"
+      placeholder="写给学生的话（可选）"
+      value="{{overallComment}}"
+      maxlength="2000"
+      bindinput="onOverallInput"
+    />
+    <button class="button-primary" loading="{{saving}}" disabled="{{saving}}" bindtap="save">保存批注</button>
+    <view class="hint muted">保存后学生会收到提醒；学生重新提交后需重新批注。</view>
+  </view>
+</view>

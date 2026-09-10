@@ -551,6 +551,152 @@ describe("admin assignment pages", () => {
   });
 });
 
+describe("admin submission status and review pages", () => {
+  function statusPayload() {
+    return {
+      assignment: {
+        id: 21,
+        content: "朗读课文",
+        dueAt: Date.UTC(2026, 8, 12, 12),
+        questions: [{ id: 31, prompt: "怎么想的？", required: true, maxChars: 200 }],
+      },
+      summary: { total: 3, submitted: 1, missing: 2 },
+      students: [
+        {
+          id: 11, name: "张三", className: "一班", status: "submitted",
+          submission: {
+            id: 41, submittedAt: Date.UTC(2026, 8, 11, 4), isLate: true, version: 2,
+            images: [{ id: 51, position: 0 }],
+            answers: [{ questionId: 31, answer: "列方程" }],
+            feedback: {
+              overallComment: "整体很好",
+              questionComments: [{ questionId: 31, comment: "步骤完整", reviewedVersion: 2 }],
+              reviewedVersion: 2, isStale: true,
+            },
+          },
+        },
+        { id: 12, name: "李四", className: null, status: "missing" },
+      ],
+    };
+  }
+
+  function reviewApi(overrides = {}) {
+    return {
+      request: vi.fn(async ({ path, method = "GET" }) => {
+        if (path === "/api/admin/assignments/21/status") return statusPayload();
+        if (path === "/api/submissions/41/image-links?kind=thumbnail") {
+          return {
+            images: [
+              { imageId: 51, position: 0, url: "/api/submission-images/51/thumbnail" },
+              { imageId: 52, position: 1, url: "https://signed.example/52.jpg" },
+            ],
+          };
+        }
+        if (path === "/api/admin/submissions/41/feedback" && method === "PUT") {
+          if (overrides.feedbackError) throw overrides.feedbackError();
+          return { feedback: {} };
+        }
+        throw new Error(`Unexpected request: ${method} ${path}`);
+      }),
+      downloadImage: vi.fn(async ({ path }) => `wxfile://${String(path).replace(/\W/g, "")}.jpg`),
+    };
+  }
+
+  it("lists submission status with filters and only opens reviews for submissions", async () => {
+    const api = reviewApi();
+    const page = registerPage("admin/status/status.js", {
+      globalData: { api, session: adminSession() },
+    });
+    page.onLoad({ id: "21" });
+    await page.load();
+
+    expect(page.data.students[0]).toEqual(expect.objectContaining({
+      hasSubmission: true,
+      submittedText: "09月11日 12:00 · 迟交 · 第 2 次",
+      classLabel: "一班",
+    }));
+    expect(page.data.students[1]).toEqual(expect.objectContaining({
+      hasSubmission: false,
+      classLabel: "发布时未分班",
+    }));
+
+    page.changeFilter({ currentTarget: { dataset: { filter: "missing" } } });
+    expect(page.data.visibleStudents.map((student) => student.id)).toEqual([12]);
+
+    page.openReview({ currentTarget: { dataset: { id: 12 } } });
+    expect(globalThis.wx.navigateTo).not.toHaveBeenCalled();
+    page.openReview({ currentTarget: { dataset: { id: 11 } } });
+    expect(globalThis.wx.navigateTo).toHaveBeenCalledWith({
+      url: "/pages/admin/review/review?assignmentId=21&studentId=11",
+    });
+  });
+
+  it("assembles the review from the status payload and materializes proxy image links", async () => {
+    const api = reviewApi();
+    const page = registerPage("admin/review/review.js", {
+      globalData: { api, session: adminSession() },
+    });
+    page.onLoad({ assignmentId: "21", studentId: "11" });
+    await page.load();
+
+    expect(page.data.student).toEqual(expect.objectContaining({
+      name: "张三",
+      classLabel: "一班",
+      stale: true,
+      submittedText: "09月11日 12:00 · 迟交 · 第 2 次",
+    }));
+    expect(page.data.submissionId).toBe(41);
+    expect(page.data.overallComment).toBe("整体很好");
+    expect(page.data.questions).toEqual([
+      { id: 31, prompt: "怎么想的？", required: true, answer: "列方程", comment: "步骤完整" },
+    ]);
+    expect(api.downloadImage).toHaveBeenCalledTimes(1);
+    expect(api.downloadImage).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/submission-images/51/thumbnail",
+    }));
+    expect(page.data.images[1].url).toBe("https://signed.example/52.jpg");
+
+    page.onCommentInput({ currentTarget: { dataset: { id: 31 } }, detail: { value: "请补充验算" } });
+    page.onOverallInput({ detail: { value: "整体不错" } });
+    await page.save();
+
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/submissions/41/feedback",
+      method: "PUT",
+      data: {
+        expectedVersion: 2,
+        overallComment: "整体不错",
+        questionComments: [{ questionId: 31, comment: "请补充验算" }],
+      },
+    }));
+  });
+
+  it("reloads the review after an optimistic versioning conflict", async () => {
+    const api = reviewApi({
+      feedbackError: () => {
+        const error = new Error("学生已重新提交，请刷新后再批注");
+        error.status = 409;
+        return error;
+      },
+    });
+    const page = registerPage("admin/review/review.js", {
+      globalData: { api, session: adminSession() },
+    });
+    page.onLoad({ assignmentId: "21", studentId: "11" });
+    await page.load();
+
+    await page.save();
+
+    const statusCalls = api.request.mock.calls
+      .filter(([options]) => options.path === "/api/admin/assignments/21/status");
+    expect(statusCalls).toHaveLength(2);
+    expect(page.data.saving).toBe(false);
+    expect(globalThis.wx.showToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: expect.stringContaining("重新提交"),
+    }));
+  });
+});
+
 describe("role guards on student pages", () => {  it("sends an administrator away from the student home, reminders, and detail pages", async () => {
     const api = { request: vi.fn() };
     const app = { globalData: { api, session: adminSession() } };
