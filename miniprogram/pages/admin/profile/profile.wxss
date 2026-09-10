@@ -14,3 +14,7 @@
 
 .danger-title { color: #be3f4b; }
 .danger-outline { color: #be3f4b; border-color: #efc9ce; }
+
+.password-input { margin-top: 18rpx; padding: 0 24rpx; font-size: 28rpx; }
+.password-input + .password-input { margin-top: 16rpx; }
+.save-password { margin-top: 22rpx; }

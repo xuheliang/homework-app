@@ -76,10 +76,15 @@ export function createCloudBaseStorage(storage: CloudBaseStorageClient): Homewor
     async signedUrls(keys, expiresInSeconds) {
       if (!bucket.createSignedUrls) throw new Error("CloudBase storage signed URLs are unavailable");
       const requested = new Set(keys);
-      const result = await bucket.createSignedUrls(keys, expiresInSeconds);
-      if (result.error) throw message("create signed URLs", result.error);
+      // COS 批量签名单次最多 50 个 key,超出会被拒绝；按 50 分块逐批签名再合并。
+      const entries: Array<{ path?: string; signedUrl?: string }> = [];
+      for (let start = 0; start < keys.length; start += 50) {
+        const result = await bucket.createSignedUrls(keys.slice(start, start + 50), expiresInSeconds);
+        if (result.error) throw message("create signed URLs", result.error);
+        entries.push(...(result.data ?? []));
+      }
       const urls = new Map<string, string>();
-      for (const entry of result.data ?? []) {
+      for (const entry of entries) {
         if (!entry.path || !requested.has(entry.path) || !entry.signedUrl) {
           throw new Error("CloudBase storage returned an invalid signed URL");
         }

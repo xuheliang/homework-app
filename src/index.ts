@@ -17,6 +17,7 @@ import {
   securityQuestionView,
   sessionCookie,
   studentPasswordMatches,
+  type Session,
 } from "./auth";
 import {
   ApiError,
@@ -60,7 +61,9 @@ import {
 import {
   abandonSubmissionDraft,
   addSubmissionDraftImage,
+  adminPasswordHash,
   assignmentStatus,
+  changeAdminPassword,
   changeStudentPassword,
   type AssignmentView,
   type AssignmentScope,
@@ -188,7 +191,12 @@ async function login(request: Request, env: Env): Promise<Response> {
   if (!isAllowedLoginName(loginName)) throw new ApiError(400, "姓名格式无效");
 
   if (loginName === "zouzou") {
-    if (!(await passwordMatches(body.password, env.ADMIN_PASSWORD))) {
+    // 管理员在小程序改过密码后，以数据库里的哈希为准；环境变量仅作初始口令。
+    const storedHash = await adminPasswordHash(env.DB);
+    const accepted = storedHash
+      ? await studentPasswordMatches(body.password, storedHash)
+      : await passwordMatches(body.password, env.ADMIN_PASSWORD);
+    if (!accepted) {
       throw new ApiError(401, "姓名或密码错误");
     }
     const { token } = await createSession(env, "admin", "zouzou", null);
@@ -251,10 +259,42 @@ function parseSecurityQuestionInput(
   return { questionId, answer: normalized };
 }
 
+async function updateAdminPassword(
+  env: Env,
+  session: Session,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  if (!isAllowedStudentPassword(body.newPassword)) {
+    throw new ApiError(400, "新密码应为 6 至 8 个字母、数字或符号，不能包含空格");
+  }
+  if (body.newPassword === body.currentPassword) {
+    throw new ApiError(400, "新密码不能与当前密码相同");
+  }
+  const storedHash = await adminPasswordHash(env.DB);
+  const accepted = storedHash
+    ? await studentPasswordMatches(body.currentPassword, storedHash)
+    : await passwordMatches(body.currentPassword, env.ADMIN_PASSWORD);
+  if (!accepted) throw new ApiError(401, "当前密码错误");
+  const changed = await changeAdminPassword(
+    env.DB,
+    storedHash,
+    await hashStudentPassword(body.newPassword),
+    session.tokenHash,
+    Date.now(),
+  );
+  if (!changed) throw new ApiError(409, "密码已发生变化，请重新登录后再试");
+  return new Response(null, { status: 204 });
+}
+
 async function updateMyPassword(request: Request, env: Env): Promise<Response> {
   requireMutationSource(request);
-  const session = requireRole(await getSession(request, env), "student");
+  const session = await getSession(request, env);
+  if (!session) throw new ApiError(401, "请先登录");
   const body = await readJsonObject(request);
+  if (session.role === "admin") {
+    return await updateAdminPassword(env, session, body);
+  }
+  requireRole(session, "student");
   const credentials = await studentCredentialsById(env.DB, session.studentId!);
   if (!credentials) throw new ApiError(401, "请重新登录");
   if (!(await studentPasswordAccepted(body.currentPassword, credentials.passwordHash))) {
@@ -886,7 +926,7 @@ async function saveFeedback(
 
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_IMAGE_COUNT = 12;
+const MAX_IMAGE_COUNT = 100;
 const MAX_REQUEST_IMAGE_BYTES = 24 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES = 200 * 1024;
 
@@ -1165,7 +1205,7 @@ async function uploadSubmissionDraftImage(
   if (thumbnail.type !== "image/jpeg") throw new ApiError(415, "缩略图必须为 JPEG 格式");
   if (thumbnail.size === 0) throw new ApiError(400, "缩略图不能为空");
   if (thumbnail.size > MAX_THUMBNAIL_BYTES) throw new ApiError(413, "缩略图不能超过 200 KiB");
-  if (draft.images.length >= MAX_IMAGE_COUNT) throw new ApiError(400, "最多上传 12 张作业图片");
+  if (draft.images.length >= MAX_IMAGE_COUNT) throw new ApiError(400, `最多上传 ${MAX_IMAGE_COUNT} 张作业图片`);
 
   const objectId = crypto.randomUUID();
   const objectKey = `drafts/${session.studentId}/${draftId}/${objectId}.${imageExtension(image.type)}`;
@@ -1387,19 +1427,26 @@ async function readSubmissionImageLinks(
     ? image.thumbnailObjectKey ?? image.objectKey
     : image.objectKey);
   const imageStore: HomeworkImageStore = env.SUBMISSIONS;
-  let signed: Map<string, string> | null = null;
+  // 分批签名：对象存储一次签过多元 key 容易超时/超限，整批失败会把列表全量回退到
+  // 鉴权代理路径。按批签名，部分成功用直链、失败的那几张单独回退，保证大列表稳定。
+  const signed: Map<string, string> = new Map();
   if (imageStore.signedUrls) {
-    try {
-      signed = await imageStore.signedUrls(keys, 600);
-    } catch {
-      signed = null;
+    const BATCH = 50;
+    for (let start = 0; start < keys.length; start += BATCH) {
+      const batch = keys.slice(start, start + BATCH);
+      try {
+        const batchUrls = await imageStore.signedUrls(batch, 600);
+        for (const [key, url] of batchUrls) signed.set(key, url);
+      } catch {
+        // 这一批签名失败，留空，下面按 key 回退代理路径。
+      }
     }
   }
   return json({
     images: images.map((image, index) => ({
       imageId: image.id,
       position: image.position,
-      url: signed?.get(keys[index]) ?? (
+      url: signed.get(keys[index]) ?? (
         kind === "thumbnail" && image.thumbnailObjectKey
           ? `/api/submission-images/${image.id}/thumbnail`
           : `/api/submission-images/${image.id}`

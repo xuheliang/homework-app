@@ -1,6 +1,6 @@
 const { formatBeijingTime } = require("../../utils/assignments");
 const { answerLength, validateAnswers } = require("../../utils/forms");
-const { addImages, removeImage, uploadDraftImage, mapWithConcurrency } = require("../../utils/images");
+const { addImages, removeImage, uploadDraftImage, mapWithConcurrency, MAX_IMAGES } = require("../../utils/images");
 
 function randomKey(prefix) {
   let value = "";
@@ -19,6 +19,7 @@ Page({
   data: {
     assignmentId: 0,
     assignment: null,
+    maxImages: MAX_IMAGES,
     answers: {},
     images: [],
     submittedImages: [],
@@ -128,7 +129,8 @@ Page({
   async chooseImages() {
     this.setData({ error: "" });
     try {
-      const result = await chooseMedia(12 - this.data.images.length);
+      // wx.chooseMedia 单次最多选 9 张,允许分多次选满上限。
+      const result = await chooseMedia(Math.min(9, MAX_IMAGES - this.data.images.length));
       const selected = (result.tempFiles || []).map((file) => ({
         tempFilePath: file.tempFilePath,
         size: file.size || 0,

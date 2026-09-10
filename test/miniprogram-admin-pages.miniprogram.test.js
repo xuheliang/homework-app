@@ -501,11 +501,17 @@ describe("admin assignment pages", () => {
 
     page.toggleStudent({ currentTarget: { dataset: { id: 12 } } });
     expect(page.data.targetCount).toBe(1);
-    // 勾选班级后，班里未勾选的学生会被排除（与网页端一致）。
+    // 点选班级会自动勾选全班学生（与网页端一致），不再把整班解析为排除。
     page.toggleClass({ currentTarget: { dataset: { id: 1 } } });
+    expect(page.data.students.find((student) => student.id === 11).checked).toBe(true);
+    expect(page.data.targetCount).toBe(2);
+    // 手动取消班内学生 → 该生成为 exclude，其余班级成员保留。
+    page.toggleStudent({ currentTarget: { dataset: { id: 11 } } });
     expect(page.data.targetCount).toBe(1);
     page.toggleStudent({ currentTarget: { dataset: { id: 11 } } });
     expect(page.data.targetCount).toBe(2);
+    page.toggleStudent({ currentTarget: { dataset: { id: 11 } } });
+    expect(page.data.targetCount).toBe(1);
 
     page.setData({ content: " 完成练习册 ", dueDate: "2026-09-11", dueTime: "" });
     await page.submit();
@@ -529,7 +535,7 @@ describe("admin assignment pages", () => {
         questions: [{ prompt: "怎么想的？", required: true, maxChars: 200 }],
         classIds: [1],
         includeStudentIds: [12],
-        excludeStudentIds: [],
+        excludeStudentIds: [11],
       },
     }));
   });
@@ -855,6 +861,34 @@ describe("admin cleanup and profile pages", () => {
     await page.logout();
     expect(session.clear).toHaveBeenCalled();
     expect(globalThis.wx.reLaunch).toHaveBeenLastCalledWith({ url: "/pages/login/login" });
+  });
+
+  it("changes the admin password from the profile page", async () => {
+    const api = { request: vi.fn(async ({ path }) => {
+      if (path === "/api/me") return { user: { role: "admin", name: "zouzou" } };
+      if (path === "/api/me/password") return null;
+      throw new Error(`Unexpected request: ${path}`);
+    }) };
+    const page = registerPage("admin/profile/profile.js", {
+      globalData: { api, session: adminSession() },
+    });
+
+    page.setData({ currentPassword: "1234", newPassword: "abc#12", confirmation: "abc#99" });
+    await page.changePassword();
+    expect(page.data.error).toBe("两次输入的新密码不一致");
+    expect(api.request.mock.calls.filter(([options]) => options.path === "/api/me/password")).toHaveLength(0);
+
+    page.setData({ confirmation: "abc#12" });
+    await page.changePassword();
+
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/me/password",
+      method: "PATCH",
+      data: { currentPassword: "1234", newPassword: "abc#12" },
+    }));
+    expect(page.data.currentPassword).toBe("");
+    expect(page.data.error).toBe("");
+    expect(globalThis.wx.showToast).toHaveBeenCalledWith(expect.objectContaining({ title: "密码已修改" }));
   });
 });
 

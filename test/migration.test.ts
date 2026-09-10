@@ -137,3 +137,52 @@ describe("image feedback migration", () => {
     ).run()).rejects.toThrow();
   });
 });
+
+describe("admin credentials migration", () => {
+  it("creates the singleton admin credential table", async () => {
+    const table = await env.DB.prepare(
+      `SELECT name FROM sqlite_schema
+        WHERE type = 'table' AND name = 'admin_credentials'`,
+    ).first<{ name: string }>();
+    expect(table?.name).toBe("admin_credentials");
+
+    await env.DB.prepare(
+      "INSERT INTO admin_credentials (id, password_hash, updated_at) VALUES (1, 'hash-a', 1)",
+    ).run();
+    await expect(env.DB.prepare(
+      "INSERT INTO admin_credentials (id, password_hash, updated_at) VALUES (2, 'hash-b', 2)",
+    ).run()).rejects.toThrow();
+    await expect(env.DB.prepare(
+      "INSERT INTO admin_credentials (id, password_hash, updated_at) VALUES (1, 'hash-b', 2)",
+    ).run()).rejects.toThrow();
+    await env.DB.prepare("DELETE FROM admin_credentials").run();
+  });
+});
+
+describe("widen image position migration", () => {
+  it("accepts image positions up to 199 and rejects 200", async () => {
+    await env.DB.prepare(
+      "INSERT INTO submission_images (submission_id, object_key, content_type, file_size, position, created_at) VALUES (9001, 'legacy/wide-150.png', 'image/png', 4, 150, 1787810000000)",
+    ).run();
+    await expect(env.DB.prepare(
+      "INSERT INTO submission_images (submission_id, object_key, content_type, file_size, position, created_at) VALUES (9001, 'legacy/wide-200.png', 'image/png', 4, 200, 1787810000000)",
+    ).run()).rejects.toThrow();
+    await env.DB.prepare("DELETE FROM submission_images WHERE object_key = 'legacy/wide-150.png'").run();
+  });
+
+  it("widens draft image positions to 199 as well", async () => {
+    const submission = await env.DB.prepare(
+      "SELECT student_id, assignment_id FROM submissions WHERE id = 9001",
+    ).first<{ student_id: number; assignment_id: number }>();
+    await env.DB.prepare(
+      "INSERT INTO submission_drafts (id, student_id, assignment_id, status, completion_key, created_at, updated_at, expires_at) VALUES ('widen-draft', ?, ?, 'completed', NULL, 1, 1, 9999999999999)",
+    ).bind(submission!.student_id, submission!.assignment_id).run();
+    await env.DB.prepare(
+      "INSERT INTO submission_draft_images (draft_id, position, upload_key, object_key, content_type, file_size, thumbnail_key, thumbnail_size, created_at) VALUES ('widen-draft', 150, 'uk-150', 'drafts/wide-150.png', 'image/png', 4, 'drafts/wide-150.thumb.jpg', 2, 1787810000000)",
+    ).run();
+    await expect(env.DB.prepare(
+      "INSERT INTO submission_draft_images (draft_id, position, upload_key, object_key, content_type, file_size, thumbnail_key, thumbnail_size, created_at) VALUES ('widen-draft', 200, 'uk-200', 'drafts/wide-200.png', 'image/png', 4, 'drafts/wide-200.thumb.jpg', 2, 1787810000000)",
+    ).run()).rejects.toThrow();
+    await env.DB.prepare("DELETE FROM submission_drafts WHERE id = 'widen-draft'").run();
+  });
+});

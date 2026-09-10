@@ -9,6 +9,15 @@
     </view>
   </view>
 
+  <view class="card section-card">
+    <view class="section-title">修改密码</view>
+    <view class="hint muted">修改后网页端与小程序端都使用新密码登录，其他设备的登录会失效。</view>
+    <input class="field password-input" password placeholder="当前密码" value="{{currentPassword}}" data-field="currentPassword" bindinput="updateField" />
+    <input class="field password-input" password placeholder="新密码（6～8 位字母、数字或符号）" value="{{newPassword}}" data-field="newPassword" bindinput="updateField" maxlength="8" />
+    <input class="field password-input" password placeholder="再次输入新密码" value="{{confirmation}}" data-field="confirmation" bindinput="updateField" maxlength="8" />
+    <button class="button-primary save-password" loading="{{changing}}" disabled="{{changing}}" bindtap="changePassword">保存新密码</button>
+  </view>
+
   <view class="card section-card entry-row" bindtap="goCleanup">
     <view class="entry-title">数据清理</view>
     <view class="muted arrow">›</view>

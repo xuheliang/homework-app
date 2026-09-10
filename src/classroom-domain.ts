@@ -2,7 +2,7 @@ import { ApiError } from "./http";
 
 export const MAX_STUDENTS = 500;
 export const MAX_QUESTIONS = 20;
-export const MAX_IMAGES = 12;
+export const MAX_IMAGES = 100;
 export const MAX_ANSWER_CHARS = 2000;
 export const MAX_FEEDBACK_CHARS = 2000;
 

@@ -17,7 +17,7 @@
       </block>
 
       <view class="divider"></view>
-      <view class="section-head"><view class="block-title">上传作业图片</view><text class="muted count">{{images.length}} / 12</text></view>
+      <view class="section-head"><view class="block-title">上传作业图片</view><text class="muted count">{{images.length}} / {{maxImages}}</text></view>
       <view class="muted upload-note">按选择顺序提交；单张失败可以重试。重新提交会整体替换上一版。</view>
       <view class="image-grid">
         <view class="image-wrap" wx:for="{{images}}" wx:key="uploadKey">
@@ -25,7 +25,7 @@
           <view class="image-status {{item.status}}">{{item.status === 'success' ? '已上传' : item.status === 'uploading' ? '上传中' : item.status === 'error' ? '失败' : '等待'}}</view>
           <view class="image-actions"><text wx:if="{{item.status === 'error'}}" data-index="{{index}}" bindtap="retryImage">重试</text><text data-index="{{index}}" bindtap="removeImage">删除</text></view>
         </view>
-        <view class="add-image" wx:if="{{images.length < 12}}" bindtap="chooseImages"><text class="plus">＋</text><text>选择图片</text></view>
+        <view class="add-image" wx:if="{{images.length < maxImages}}" bindtap="chooseImages"><text class="plus">＋</text><text>选择图片</text></view>
       </view>
     </view>
 

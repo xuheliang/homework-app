@@ -1,4 +1,4 @@
-export const MAX_IMAGE_COUNT = 12;
+export const MAX_IMAGE_COUNT = 100;
 export const TARGET_IMAGE_BYTES = 800 * 1024;
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -16,7 +16,7 @@ const COMPRESSION_QUALITIES = [0.88, 0.8, 0.72, 0.64, 0.56];
 export function validateImageFiles(files) {
   const selected = Array.from(files ?? []);
   if (selected.length === 0) throw new Error("请至少选择 1 张图片");
-  if (selected.length > MAX_IMAGE_COUNT) throw new Error("最多选择 12 张图片");
+  if (selected.length > MAX_IMAGE_COUNT) throw new Error(`最多选择 ${MAX_IMAGE_COUNT} 张图片`);
 
   for (const file of selected) {
     if (!SUPPORTED_IMAGE_TYPES.has(file?.type)) {

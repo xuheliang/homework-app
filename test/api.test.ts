@@ -1147,7 +1147,7 @@ describe("worker", () => {
     expect(notTargeted.status).toBe(403);
   });
 
-  it("accepts exactly twelve ordered images", async () => {
+  it("accepts exactly one hundred ordered images", async () => {
     const adminCookie = await loginAdmin();
     const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
     const assignment = await createAssignment(adminCookie, [student.id]);
@@ -1156,7 +1156,7 @@ describe("worker", () => {
     const response = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",
       headers: { cookie },
-      body: uploadImages(Array.from({ length: 12 }, (_, index) => imageFile([index + 1]))),
+      body: uploadImages(Array.from({ length: 100 }, (_, index) => imageFile([index + 1]))),
     });
     const body = await response.json<{
       submission: { images: Array<{ id: number; position: number; url: string }> };
@@ -1164,9 +1164,9 @@ describe("worker", () => {
 
     expect(response.status).toBe(201);
     expect(body.submission.images.map((image) => image.position)).toEqual(
-      Array.from({ length: 12 }, (_, index) => index),
+      Array.from({ length: 100 }, (_, index) => index),
     );
-    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(24);
+    expect((await env.SUBMISSIONS.list()).keys).toHaveLength(200);
   });
 
   it("rejects an image group larger than twenty-four MiB", async () => {
@@ -1190,7 +1190,7 @@ describe("worker", () => {
     await expect(response.json()).resolves.toEqual({ error: "图片总大小不能超过 24 MiB" });
   });
 
-  it("rejects zero and thirteen images", async () => {
+  it("rejects zero and over-limit images", async () => {
     const adminCookie = await loginAdmin();
     const [student] = await addTestStudents(adminCookie, ["zhangsan"]);
     const assignment = await createAssignment(adminCookie, [student.id]);
@@ -1199,14 +1199,14 @@ describe("worker", () => {
     const zero = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST", headers: { cookie }, body: new FormData(),
     });
-    const thirteen = await api(`/api/assignments/${assignment.id}/submission`, {
+    const tooMany = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",
       headers: { cookie },
-      body: uploadImages(Array.from({ length: 13 }, (_, index) => imageFile([index + 1]))),
+      body: uploadImages(Array.from({ length: 101 }, (_, index) => imageFile([index + 1]))),
     });
 
     expect(zero.status).toBe(400);
-    expect(thirteen.status).toBe(400);
+    expect(tooMany.status).toBe(400);
   });
 
   it("replaces the whole prior image group and increments the submission version once", async () => {

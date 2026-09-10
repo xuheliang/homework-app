@@ -14,7 +14,7 @@ describe("extended student submission interface contract", () => {
     expect(document.querySelector("#reminder-count")).toBeTruthy();
     expect(appSource).toContain("buildAnswerPayload");
     expect(appSource).toContain("question-answer");
-    expect(appSource).toContain("1–12 张");
+    expect(appSource).toContain("1–100 张");
   });
 
   it("loads thumbnails and originals only on demand", () => {

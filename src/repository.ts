@@ -1,5 +1,6 @@
 import { isCloudBaseDatabase, type HomeworkDatabase } from "./platform";
 import type { RosterPreview, RosterRow } from "./roster-import";
+import { MAX_IMAGES } from "./classroom-domain";
 import type { QuestionInput } from "./classroom-domain";
 import type { ReminderKind, ReminderRead, ReminderSource } from "./reminders";
 
@@ -168,6 +169,51 @@ export async function resetStudentPassword(
     ).bind(studentId, studentId),
   ]);
   return (updated.meta.changes ?? 0) > 0;
+}
+
+export async function adminPasswordHash(
+  db: HomeworkDatabase,
+): Promise<string | null> {
+  if (isCloudBaseDatabase(db)) {
+    const result = await db.call<{ passwordHash: string } | null>("admin_password_hash", {});
+    return result?.passwordHash ?? null;
+  }
+  const row = await db.prepare(
+    "SELECT password_hash FROM admin_credentials WHERE id = 1",
+  ).first<{ password_hash: string }>();
+  return row?.password_hash ?? null;
+}
+
+export async function changeAdminPassword(
+  db: HomeworkDatabase,
+  expectedHash: string | null,
+  nextHash: string,
+  currentTokenHash: string,
+  updatedAt: number,
+): Promise<boolean> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<boolean>("change_admin_password", {
+      expectedHash,
+      nextHash,
+      currentTokenHash,
+      updatedAt,
+    });
+  }
+  const write = expectedHash === null
+    ? db.prepare(
+      `INSERT INTO admin_credentials (id, password_hash, updated_at)
+       VALUES (1, ?, ?) ON CONFLICT(id) DO NOTHING`,
+    ).bind(nextHash, updatedAt)
+    : db.prepare(
+      `UPDATE admin_credentials SET password_hash = ?, updated_at = ?
+        WHERE id = 1 AND password_hash = ?`,
+    ).bind(nextHash, updatedAt, expectedHash);
+  const [written] = await db.batch([write]);
+  if ((written.meta.changes ?? 0) === 0) return false;
+  await db.prepare(
+    "DELETE FROM sessions WHERE role = 'admin' AND token_hash <> ?",
+  ).bind(currentTokenHash).run();
+  return true;
 }
 
 export interface StudentSecurityQuestion {
@@ -2097,7 +2143,7 @@ export async function saveSubmissionWithImages(
     values.studentId,
   ).all<{ object_key: string }>();
   const firstImage = values.images[0];
-  if (!firstImage || values.images.length > 12) throw new Error("INVALID_SUBMISSION_IMAGES");
+  if (!firstImage || values.images.length > MAX_IMAGES) throw new Error("INVALID_SUBMISSION_IMAGES");
   const eligible = `EXISTS (
     SELECT 1 FROM assignments a
     JOIN assignment_targets t ON t.assignment_id = a.id
@@ -2560,7 +2606,7 @@ export async function completeSubmissionDraft(
   const images = await loadSubmissionDraftImages(db, raw.id);
   if (
     images.length < 1
-    || images.length > 12
+    || images.length > MAX_IMAGES
     || images.some((image, index) => image.position !== index)
   ) throw new SubmissionDraftError("DRAFT_IMAGES_INVALID");
   const submission = await saveSubmissionWithImages(db, {

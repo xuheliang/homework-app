@@ -1,4 +1,5 @@
 const { ensureAdminSession } = require("../../../utils/admin-guard");
+const { validatePasswordChange } = require("../../../utils/forms");
 
 const JSON_HEADER = { "content-type": "application/json" };
 
@@ -7,6 +8,10 @@ Page({
     user: null,
     initial: "师",
     clearing: false,
+    currentPassword: "",
+    newPassword: "",
+    confirmation: "",
+    changing: false,
     error: "",
   },
 
@@ -30,6 +35,40 @@ Page({
 
   goCleanup() {
     wx.navigateTo({ url: "/pages/admin/cleanup/cleanup" });
+  },
+
+  updateField(event) {
+    this.setData({ [event.currentTarget.dataset.field]: event.detail.value, error: "" });
+  },
+
+  async changePassword() {
+    let data;
+    try {
+      data = validatePasswordChange(
+        this.data.currentPassword,
+        this.data.newPassword,
+        this.data.confirmation,
+      );
+    } catch (error) {
+      this.setData({ error: error.message });
+      return;
+    }
+    if (this.data.changing) return;
+    this.setData({ changing: true, error: "" });
+    try {
+      await getApp().globalData.api.request({
+        path: "/api/me/password",
+        method: "PATCH",
+        data,
+        header: JSON_HEADER,
+      });
+      this.setData({ currentPassword: "", newPassword: "", confirmation: "" });
+      wx.showToast({ title: "密码已修改", icon: "success" });
+    } catch (error) {
+      this.setData({ error: error.message });
+    } finally {
+      this.setData({ changing: false });
+    }
   },
 
   clearAllStudents() {

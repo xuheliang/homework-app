@@ -75,6 +75,7 @@ async function createAssignment(token: string, body: Record<string, unknown>) {
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM student_import_previews"),
+    env.DB.prepare("DELETE FROM admin_credentials"),
     env.DB.prepare("DELETE FROM sessions"),
     env.DB.prepare("DELETE FROM image_deletion_queue"),
     env.DB.prepare("DELETE FROM submissions"),
@@ -429,5 +430,48 @@ describe("mini program admin bearer journey", () => {
 
     const me = await api("/api/me", { headers: bearer(token) });
     expect(me.status).toBe(401);
+  });
+
+  it("lets the admin change their own password and revokes other sessions", async () => {
+    const token = await login("zouzou", "test-admin-secret");
+
+    const weak = await api("/api/me/password", {
+      method: "PATCH", ...jsonAuth(token, { currentPassword: "test-admin-secret", newPassword: "abc" }),
+    });
+    expect(weak.status).toBe(400);
+
+    const wrongCurrent = await api("/api/me/password", {
+      method: "PATCH", ...jsonAuth(token, { currentPassword: "not-the-password", newPassword: "abc#12" }),
+    });
+    expect(wrongCurrent.status).toBe(401);
+
+    const changed = await api("/api/me/password", {
+      method: "PATCH", ...jsonAuth(token, { currentPassword: "test-admin-secret", newPassword: "abc#12" }),
+    });
+    expect(changed.status).toBe(204);
+
+    // 本会话保持有效；环境变量旧口令失效，新口令可登录。
+    const me = await api("/api/me", { headers: bearer(token) });
+    expect(me.status).toBe(200);
+    const oldLogin = await api("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-client": "wechat-miniprogram" },
+      body: JSON.stringify({ name: "zouzou", password: "test-admin-secret" }),
+    });
+    expect(oldLogin.status).toBe(401);
+    const newToken = await login("zouzou", "abc#12");
+
+    // 再次改密后，另一会话被吊销，当前会话保留。
+    const changedAgain = await api("/api/me/password", {
+      method: "PATCH", ...jsonAuth(newToken, { currentPassword: "abc#12", newPassword: "zz#999" }),
+    });
+    expect(changedAgain.status).toBe(204);
+    const revoked = await api("/api/me", { headers: bearer(token) });
+    expect(revoked.status).toBe(401);
+    const stillValid = await api("/api/me", { headers: bearer(newToken) });
+    expect(stillValid.status).toBe(200);
+
+    // 清理数据库口令，避免影响共享库中其他用例的环境口令登录。
+    await env.DB.prepare("DELETE FROM admin_credentials").run();
   });
 });

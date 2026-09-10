@@ -142,7 +142,7 @@ describe("student mini program page controllers", () => {
     }));
   });
 
-  it("keeps the detail submit button locked during upload and rejects more than twelve images", async () => {
+  it("keeps the detail submit button locked during upload and rejects more than one hundred images", async () => {
     const api = { request: vi.fn() };
     const chooseMedia = vi.fn(({ success }) => success({
       tempFiles: [{ tempFilePath: "extra.jpg" }],
@@ -151,12 +151,12 @@ describe("student mini program page controllers", () => {
       globalData: { api, session: {} },
     }, { chooseMedia });
     page.setData({
-      images: Array.from({ length: 12 }, (_, index) => ({ tempFilePath: `${index}.jpg`, status: "success" })),
+      images: Array.from({ length: 100 }, (_, index) => ({ tempFilePath: `${index}.jpg`, status: "success" })),
     });
 
     await page.chooseImages();
     expect(chooseMedia).toHaveBeenCalledWith(expect.objectContaining({ sizeType: ["compressed"] }));
-    expect(page.data.error).toBe("最多选择 12 张图片");
+    expect(page.data.error).toBe("最多选择 100 张图片");
     page.setData({ images: [{ status: "uploading" }], submitting: false });
     expect(page.canSubmit()).toBe(false);
   });

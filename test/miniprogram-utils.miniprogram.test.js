@@ -124,10 +124,10 @@ describe("mini program assignment and form utilities", () => {
 });
 
 describe("mini program image utilities", () => {
-  it("enforces the twelve-image queue cap", () => {
+  it("enforces the image queue cap", () => {
     const full = addImages([], Array.from({ length: MAX_IMAGES }, (_, index) => ({ tempFilePath: `${index}` })));
-    expect(full).toHaveLength(12);
-    expect(() => addImages(full, [{ tempFilePath: "extra" }])).toThrow("最多选择 12 张图片");
+    expect(full).toHaveLength(MAX_IMAGES);
+    expect(() => addImages(full, [{ tempFilePath: "extra" }])).toThrow("最多选择 100 张图片");
   });
 
   it("builds one original and one thumbnail in a multipart body", () => {

@@ -113,12 +113,18 @@ Page({
   toggleClass(event) {
     const classId = Number(event.currentTarget.dataset.id);
     const selected = this.data.selectedClassIds;
+    const nowSelected = !selected.includes(classId);
     this.setData({
-      selectedClassIds: selected.includes(classId)
-        ? selected.filter((item) => item !== classId)
-        : [...selected, classId],
+      selectedClassIds: nowSelected
+        ? [...selected, classId]
+        : selected.filter((item) => item !== classId),
+      // 与网页端一致：点选班级自动勾选全班学生，取消班级则整班取消勾选；
+      // 否则未勾选的班级成员会被解析为 exclude，导致按班布置发给零个学生。
+      students: this.data.students.map((student) => (
+        student.classId === classId ? { ...student, checked: nowSelected } : student
+      )),
     });
-    this.recount();
+    this.rebuildGroups();
   },
 
   toggleStudent(event) {

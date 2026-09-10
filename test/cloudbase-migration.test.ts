@@ -7,6 +7,8 @@ import classroomSql from "../cloudbase/migrations/20260906000000_classroom_workf
 import draftSql from "../cloudbase/migrations/20260907000000_submission_drafts.sql?raw";
 import securityQuestionsSql from "../cloudbase/migrations/20260908000000_security_questions.sql?raw";
 import imageFeedbackSql from "../cloudbase/migrations/20260910000000_image_feedback.sql?raw";
+import adminCredentialsSql from "../cloudbase/migrations/20260911000000_admin_credentials.sql?raw";
+import widenPositionSql from "../cloudbase/migrations/20260912000000_widen_image_position.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -244,5 +246,42 @@ describe("CloudBase image feedback migration", () => {
       /UNION ALL\s+SELECT f\.updated_at, f\.reviewed_version\s+FROM submission_image_feedback f WHERE f\.submission_id = s\.id/i,
     );
     expect(imageFeedbackSql).toMatch(/REVOKE ALL ON FUNCTION homework_classroom_operation\(TEXT, JSONB\)/i);
+  });
+});
+
+describe("CloudBase widen image position migration", () => {
+  it("widens submission and draft image positions to 0-199", () => {
+    for (const table of ["submission_images", "submission_draft_images"]) {
+      expect(widenPositionSql).toMatch(
+        new RegExp(`ALTER TABLE ${table}\\s+DROP CONSTRAINT IF EXISTS ${table}_position_check`, "i"),
+      );
+      expect(widenPositionSql).toMatch(
+        new RegExp(`ADD CONSTRAINT ${table}_position_check CHECK \\(position BETWEEN 0 AND 199\\)`, "i"),
+      );
+    }
+  });
+});
+
+describe("CloudBase admin credentials migration", () => {
+  it("creates the singleton admin credential table", () => {
+    expect(adminCredentialsSql).toMatch(
+      /CREATE TABLE admin_credentials\s*\(\s*id SMALLINT PRIMARY KEY CHECK \(id = 1\)/i,
+    );
+    expect(adminCredentialsSql).toMatch(/REVOKE ALL ON admin_credentials FROM PUBLIC/i);
+  });
+
+  it("adds admin password operations to the password function and dispatcher", () => {
+    expect(adminCredentialsSql).toMatch(/CREATE OR REPLACE FUNCTION homework_password_operation/i);
+    expect(adminCredentialsSql).toContain("WHEN 'admin_password_hash' THEN");
+    expect(adminCredentialsSql).toContain("WHEN 'change_admin_password' THEN");
+    expect(adminCredentialsSql).toContain("ON CONFLICT (id) DO NOTHING");
+    expect(adminCredentialsSql).toContain("WHERE role = 'admin'");
+    expect(adminCredentialsSql).toMatch(/CREATE OR REPLACE FUNCTION homework_operation/i);
+    expect(adminCredentialsSql).toContain("'admin_password_hash',");
+    expect(adminCredentialsSql).toContain("'change_admin_password'");
+    // 学生操作保留在口令函数中，课务操作仍走 classroom 分支。
+    expect(adminCredentialsSql).toContain("WHEN 'change_student_password' THEN");
+    expect(adminCredentialsSql).toContain("homework_classroom_operation(p_operation, p_payload)");
+    expect(adminCredentialsSql).toMatch(/GRANT EXECUTE ON FUNCTION homework_password_operation\(TEXT, JSONB\) TO service_role/i);
   });
 });
