@@ -834,6 +834,13 @@ async function saveFeedback(
   if (answerLength(overallComment) > MAX_FEEDBACK_CHARS) {
     throw new ApiError(400, `批注不能超过 ${MAX_FEEDBACK_CHARS} 个字符`);
   }
+  if (body.imageComment !== undefined && typeof body.imageComment !== "string") {
+    throw new ApiError(400, "图片批注格式无效");
+  }
+  const imageComment = (typeof body.imageComment === "string" ? body.imageComment : "").trim();
+  if (answerLength(imageComment) > MAX_FEEDBACK_CHARS) {
+    throw new ApiError(400, `批注不能超过 ${MAX_FEEDBACK_CHARS} 个字符`);
+  }
   const rawComments = body.questionComments ?? [];
   if (!Array.isArray(rawComments) || rawComments.length > 20) {
     throw new ApiError(400, "逐题批注格式无效");
@@ -860,6 +867,7 @@ async function saveFeedback(
       submissionId,
       expectedVersion,
       overallComment,
+      imageComment,
       questionComments,
       updatedAt: Date.now(),
     });

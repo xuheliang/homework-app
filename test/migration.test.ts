@@ -117,3 +117,23 @@ describe("submission draft migration", () => {
     expect(sql).toContain("expires_at");
   });
 });
+
+describe("image feedback migration", () => {
+  it("creates the photo comment table with a reminder index", async () => {
+    const table = await env.DB.prepare(
+      `SELECT name FROM sqlite_schema
+        WHERE type = 'table' AND name = 'submission_image_feedback'`,
+    ).first<{ name: string }>();
+    expect(table?.name).toBe("submission_image_feedback");
+
+    const indexes = await env.DB.prepare(
+      `SELECT name FROM sqlite_schema
+        WHERE type = 'index' AND tbl_name = 'submission_image_feedback'`,
+    ).all<{ name: string }>();
+    expect(indexes.results.map((row) => row.name)).toContain("idx_image_feedback_updated");
+
+    await expect(env.DB.prepare(
+      "INSERT INTO submission_image_feedback (submission_id, comment, reviewed_version, updated_at) VALUES (9001, '', 1, 1)",
+    ).run()).rejects.toThrow();
+  });
+});

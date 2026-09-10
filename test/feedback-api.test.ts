@@ -82,12 +82,14 @@ describe("teacher feedback", () => {
       body: JSON.stringify({
         expectedVersion: 1,
         overallComment: "整体很好",
+        imageComment: "字迹工整，第 2 张拍得清楚",
         questionComments: [{ questionId, comment: "请补充符号变化" }],
       }),
     });
     expect(saved.status).toBe(200);
     expect(await saved.json()).toMatchObject({ feedback: {
       overallComment: "整体很好",
+      imageComment: "字迹工整，第 2 张拍得清楚",
       reviewedVersion: 1,
       isStale: false,
       questionComments: [{ questionId, comment: "请补充符号变化" }],
@@ -95,7 +97,9 @@ describe("teacher feedback", () => {
 
     const listed = await api("/api/assignments", { headers: { cookie: studentCookie } });
     expect(await listed.json()).toMatchObject({ assignments: [{ submission: { feedback: {
-      overallComment: "整体很好", isStale: false,
+      overallComment: "整体很好",
+      imageComment: "字迹工整，第 2 张拍得清楚",
+      isStale: false,
     } } }] });
 
     const resubmitted = await api(`/api/assignments/${assignment.id}/submission`, {
@@ -117,6 +121,7 @@ describe("teacher feedback", () => {
       body: JSON.stringify({
         expectedVersion: 2,
         overallComment: "   ",
+        imageComment: "   ",
         questionComments: [{ questionId, comment: "" }],
       }),
     });
@@ -125,6 +130,68 @@ describe("teacher feedback", () => {
       .toBe(0);
     expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM submission_answer_feedback").first("count"))
       .toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM submission_image_feedback").first("count"))
+      .toBe(0);
+  });
+
+  it("saves a photo-only comment and reads it back without an overall comment", async () => {
+    const adminCookie = await login("zouzou", "test-admin-secret");
+    const added = await api("/api/admin/students", {
+      method: "POST",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({ names: ["lisi"] }),
+    });
+    const student = (await added.json<{
+      students: Array<{ id: number }>;
+    }>()).students[0];
+    const created = await api("/api/admin/assignments", {
+      method: "POST",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        content: "口算练习",
+        dueAt: new Date(Date.now() + 86_400_000).toISOString(),
+        studentIds: [student.id],
+        questions: [{ prompt: "检查了吗？", required: false, maxChars: 20 }],
+      }),
+    });
+    const assignment = (await created.json<{
+      assignment: { id: number; questions: Array<{ id: number }> };
+    }>()).assignment;
+    const studentCookie = await login("lisi", "1234");
+    const submitted = await api(`/api/assignments/${assignment.id}/submission`, {
+      method: "POST", headers: { cookie: studentCookie },
+      body: submissionForm(assignment.questions[0].id, "检查了"),
+    });
+    const submissionId = (await submitted.json<{ submission: { id: number } }>()).submission.id;
+
+    const saved = await api(`/api/admin/submissions/${submissionId}/feedback`, {
+      method: "PUT",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        expectedVersion: 1,
+        overallComment: "",
+        imageComment: "照片清晰，注意第 3 题竖式对齐",
+        questionComments: [],
+      }),
+    });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ feedback: {
+      overallComment: "",
+      imageComment: "照片清晰，注意第 3 题竖式对齐",
+      questionComments: [],
+      reviewedVersion: 1,
+      isStale: false,
+    } });
+
+    const listed = await api("/api/assignments", { headers: { cookie: studentCookie } });
+    expect(await listed.json()).toMatchObject({ assignments: [{ submission: { feedback: {
+      overallComment: "",
+      imageComment: "照片清晰，注意第 3 题竖式对齐",
+    } } }] });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM submission_feedback").first("count"))
+      .toBe(0);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS count FROM submission_image_feedback").first("count"))
+      .toBe(1);
   });
 
   it("rejects invalid feedback text and questions from another assignment", async () => {
@@ -163,6 +230,29 @@ describe("teacher feedback", () => {
       body: JSON.stringify({ expectedVersion: 1, overallComment: "评".repeat(2001), questionComments: [] }),
     });
     expect(tooLong.status).toBe(400);
+    const imageTooLong = await api(`/api/admin/submissions/${submissionId}/feedback`, {
+      method: "PUT",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        expectedVersion: 1,
+        overallComment: "",
+        imageComment: "图".repeat(2001),
+        questionComments: [],
+      }),
+    });
+    expect(imageTooLong.status).toBe(400);
+    const imageWrongType = await api(`/api/admin/submissions/${submissionId}/feedback`, {
+      method: "PUT",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        expectedVersion: 1,
+        overallComment: "",
+        imageComment: 12,
+        questionComments: [],
+      }),
+    });
+    expect(imageWrongType.status).toBe(400);
+    expect(await imageWrongType.json()).toMatchObject({ error: "图片批注格式无效" });
     const wrongQuestion = await api(`/api/admin/submissions/${submissionId}/feedback`, {
       method: "PUT",
       headers: { cookie: adminCookie, "content-type": "application/json" },

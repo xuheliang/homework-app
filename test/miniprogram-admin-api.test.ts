@@ -272,11 +272,14 @@ describe("mini program admin bearer journey", () => {
       ...jsonAuth(token, {
         expectedVersion: 1,
         overallComment: "整体很好",
+        imageComment: "字迹工整",
         questionComments: [{ questionId, comment: "请写清步骤" }],
       }),
     });
     expect(saved.status).toBe(200);
-    await expect(saved.json()).resolves.toMatchObject({ feedback: { overallComment: "整体很好" } });
+    await expect(saved.json()).resolves.toMatchObject({
+      feedback: { overallComment: "整体很好", imageComment: "字迹工整" },
+    });
 
     const resubmitted = await api(`/api/assignments/${assignment.id}/submission`, {
       method: "POST",

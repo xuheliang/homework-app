@@ -574,6 +574,8 @@ export async function listReminderInputs(
                 SELECT f.updated_at FROM submission_feedback f WHERE f.submission_id = s.id
                 UNION ALL
                 SELECT f.updated_at FROM submission_answer_feedback f WHERE f.submission_id = s.id
+                UNION ALL
+                SELECT f.updated_at FROM submission_image_feedback f WHERE f.submission_id = s.id
               ) ORDER BY updated_at DESC LIMIT 1
             ) AS feedback_updated_at,
             (
@@ -583,6 +585,9 @@ export async function listReminderInputs(
                 UNION ALL
                 SELECT f.reviewed_version, f.updated_at
                   FROM submission_answer_feedback f WHERE f.submission_id = s.id
+                UNION ALL
+                SELECT f.reviewed_version, f.updated_at
+                  FROM submission_image_feedback f WHERE f.submission_id = s.id
               ) ORDER BY updated_at DESC LIMIT 1
             ) AS feedback_reviewed_version
        FROM assignments a
@@ -1503,6 +1508,7 @@ export interface SubmissionQuestionFeedbackView {
 
 export interface SubmissionFeedbackView {
   overallComment: string;
+  imageComment: string;
   questionComments: SubmissionQuestionFeedbackView[];
   reviewedVersion: number;
   updatedAt: number;
@@ -1619,7 +1625,7 @@ async function loadSubmissionFeedback(
   const result = new Map<number, SubmissionFeedbackView>();
   if (ids.length === 0) return result;
   const placeholders = ids.map(() => "?").join(",");
-  const [overallRows, questionRows] = await db.batch<
+  const [overallRows, questionRows, imageRows] = await db.batch<
     SubmissionFeedbackRow | SubmissionQuestionFeedbackRow
   >([
     db.prepare(
@@ -1634,9 +1640,16 @@ async function loadSubmissionFeedback(
         WHERE f.submission_id IN (${placeholders})
         ORDER BY f.submission_id, q.position`,
     ).bind(...ids),
+    db.prepare(
+      `SELECT submission_id, comment, reviewed_version, updated_at
+         FROM submission_image_feedback WHERE submission_id IN (${placeholders})`,
+    ).bind(...ids),
   ]);
   const overall = new Map(
     (overallRows.results as SubmissionFeedbackRow[]).map((row) => [row.submission_id, row]),
+  );
+  const image = new Map(
+    (imageRows.results as SubmissionFeedbackRow[]).map((row) => [row.submission_id, row]),
   );
   const perQuestion = new Map<number, SubmissionQuestionFeedbackRow[]>();
   for (const row of questionRows.results as SubmissionQuestionFeedbackRow[]) {
@@ -1646,15 +1659,20 @@ async function loadSubmissionFeedback(
   }
   for (const id of ids) {
     const overallRow = overall.get(id);
+    const imageRow = image.get(id);
     const questionEntries = perQuestion.get(id) ?? [];
-    const reviewedVersion = overallRow?.reviewed_version ?? questionEntries[0]?.reviewed_version;
+    const reviewedVersion = overallRow?.reviewed_version
+      ?? questionEntries[0]?.reviewed_version
+      ?? imageRow?.reviewed_version;
     if (reviewedVersion === undefined) continue;
     const updatedAt = Math.max(
       overallRow?.updated_at ?? 0,
       ...questionEntries.map((entry) => entry.updated_at),
+      imageRow?.updated_at ?? 0,
     );
     result.set(id, {
       overallComment: overallRow?.comment ?? "",
+      imageComment: imageRow?.comment ?? "",
       questionComments: questionEntries.map((entry) => ({
         questionId: entry.question_id,
         comment: entry.comment,
@@ -1929,6 +1947,7 @@ export async function saveSubmissionFeedback(
     submissionId: number;
     expectedVersion: number;
     overallComment: string;
+    imageComment: string;
     questionComments: Array<{ questionId: number; comment: string }>;
     updatedAt: number;
   },
@@ -1983,6 +2002,24 @@ export async function saveSubmissionFeedback(
     ).bind(
       values.submissionId,
       values.overallComment,
+      values.expectedVersion,
+      values.updatedAt,
+      values.submissionId,
+      values.expectedVersion,
+    ));
+  }
+  statements.push(
+    db.prepare(`DELETE FROM submission_image_feedback WHERE submission_id = ? AND ${guard}`)
+      .bind(values.submissionId, values.submissionId, values.expectedVersion),
+  );
+  if (values.imageComment) {
+    statements.push(db.prepare(
+      `INSERT INTO submission_image_feedback
+        (submission_id, comment, reviewed_version, updated_at)
+       SELECT ?, ?, ?, ? WHERE ${guard}`,
+    ).bind(
+      values.submissionId,
+      values.imageComment,
       values.expectedVersion,
       values.updatedAt,
       values.submissionId,

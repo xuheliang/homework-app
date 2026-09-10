@@ -6,6 +6,7 @@ import passwordSql from "../cloudbase/migrations/20260905000000_student_password
 import classroomSql from "../cloudbase/migrations/20260906000000_classroom_workflows.sql?raw";
 import draftSql from "../cloudbase/migrations/20260907000000_submission_drafts.sql?raw";
 import securityQuestionsSql from "../cloudbase/migrations/20260908000000_security_questions.sql?raw";
+import imageFeedbackSql from "../cloudbase/migrations/20260910000000_image_feedback.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -210,5 +211,38 @@ describe("CloudBase submission draft migration", () => {
     expect(draftSql).toContain("homework_submission_draft_operation(p_operation, p_payload)");
     expect(draftSql).toContain("'__homework_rpc_result'");
     expect(draftSql).toMatch(/REVOKE ALL ON FUNCTION homework_submission_draft_operation\(TEXT, JSONB\)/i);
+  });
+});
+
+describe("CloudBase image feedback migration", () => {
+  it("creates the photo comment table with the reminder index", () => {
+    expect(imageFeedbackSql).toMatch(
+      /CREATE TABLE submission_image_feedback\s*\(\s*submission_id BIGINT PRIMARY KEY REFERENCES submissions\(id\) ON DELETE CASCADE/i,
+    );
+    expect(imageFeedbackSql).toMatch(
+      /char_length\(comment\) BETWEEN 1 AND 2000/i,
+    );
+    expect(imageFeedbackSql).toContain("idx_image_feedback_updated");
+  });
+
+  it("extends feedback reads, saves, and reminder inputs with the image comment", () => {
+    expect(imageFeedbackSql).toMatch(/CREATE OR REPLACE FUNCTION homework_submission_json/i);
+    expect(imageFeedbackSql).toContain("'imageComment', COALESCE((");
+    expect(imageFeedbackSql).toMatch(
+      /OR EXISTS \(SELECT 1 FROM submission_image_feedback f WHERE f\.submission_id = s\.id\)/i,
+    );
+    expect(imageFeedbackSql).toMatch(
+      /SELECT f\.reviewed_version FROM submission_image_feedback f\s+WHERE f\.submission_id = s\.id\)/i,
+    );
+    expect(imageFeedbackSql).toMatch(
+      /SELECT max\(f\.updated_at\) FROM submission_image_feedback f\s+WHERE f\.submission_id = s\.id\), 0\)/i,
+    );
+    expect(imageFeedbackSql).toMatch(/CREATE OR REPLACE FUNCTION homework_classroom_operation/i);
+    expect(imageFeedbackSql).toContain("DELETE FROM submission_image_feedback WHERE submission_id = v_submission_id");
+    expect(imageFeedbackSql).toContain("btrim(p_payload->>'imageComment')");
+    expect(imageFeedbackSql).toMatch(
+      /UNION ALL\s+SELECT f\.updated_at, f\.reviewed_version\s+FROM submission_image_feedback f WHERE f\.submission_id = s\.id/i,
+    );
+    expect(imageFeedbackSql).toMatch(/REVOKE ALL ON FUNCTION homework_classroom_operation\(TEXT, JSONB\)/i);
   });
 });

@@ -95,7 +95,12 @@ describe("student reminder inbox", () => {
     await api(`/api/admin/submissions/${submissionId}/feedback`, {
       method: "PUT",
       headers: { cookie: adminCookie, "content-type": "application/json" },
-      body: JSON.stringify({ expectedVersion: 1, overallComment: "完成得很好", questionComments: [] }),
+      body: JSON.stringify({
+        expectedVersion: 1,
+        overallComment: "完成得很好",
+        imageComment: "拍照角度不错",
+        questionComments: [],
+      }),
     });
     const afterFeedback = await api("/api/reminders", { headers: { cookie: studentCookie } });
     const feedbackInbox = await afterFeedback.json<{
@@ -106,5 +111,25 @@ describe("student reminder inbox", () => {
       "feedback_updated", "new_assignment",
     ]);
     expect(feedbackInbox.unreadCount).toBe(2);
+
+    await api(`/api/admin/submissions/${submissionId}/feedback`, {
+      method: "PUT",
+      headers: { cookie: adminCookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        expectedVersion: 1,
+        overallComment: "",
+        imageComment: "只有照片批注",
+        questionComments: [],
+      }),
+    });
+    const photoOnly = await api("/api/reminders", { headers: { cookie: studentCookie } });
+    const photoOnlyInbox = await photoOnly.json<{
+      unreadCount: number;
+      reminders: Array<{ kind: string; unread: boolean; sourceVersion: string }>;
+    }>();
+    expect(photoOnlyInbox.reminders.map((reminder) => reminder.kind)).toEqual([
+      "feedback_updated", "new_assignment",
+    ]);
+    expect(photoOnlyInbox.reminders[0].unread).toBe(true);
   });
 });
