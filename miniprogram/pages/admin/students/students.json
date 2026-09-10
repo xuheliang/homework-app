@@ -1,4 +1,8 @@
 {
   "navigationBarTitleText": "班级与学生",
-  "usingComponents": { "admin-nav": "/components/admin-nav/admin-nav" }
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "admin-nav": "/components/admin-nav/admin-nav",
+    "empty-state": "/components/empty-state/empty-state"
+  }
 }

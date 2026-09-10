@@ -1,4 +1,77 @@
-<view class="page-shell">
+<view class="page-shell admin-page">
   <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+
+  <view class="card section-card">
+    <view class="section-title">班级管理</view>
+    <view class="class-create-row">
+      <input class="field input class-name-input" placeholder="例如：三年二班" value="{{className}}" maxlength="60" bindinput="onClassNameInput" />
+      <button class="button-quiet create-button" bindtap="createClass">新建</button>
+    </view>
+    <view class="class-chips" wx:if="{{classes.length || unassignedCount}}">
+      <view class="class-chip {{activeClassId === 'all' ? 'on' : ''}}" data-key="all" bindtap="changeFilter">
+        <text>全部</text>
+      </view>
+      <view class="class-chip {{activeClassId === 'unassigned' ? 'on' : ''}}" data-key="unassigned" bindtap="changeFilter">
+        <text>未分组 · {{unassignedCount}}</text>
+      </view>
+      <view class="class-chip {{activeClassId === item.id ? 'on' : ''}}" wx:for="{{classes}}" wx:key="id" data-key="{{item.id}}" bindtap="changeFilter">
+        <text>{{item.name}} · {{item.studentCount}}</text>
+        <view class="chip-tools">
+          <text class="chip-action" catchtap="renameClass" data-id="{{item.id}}" data-name="{{item.name}}">改</text>
+          <text class="chip-action danger" catchtap="removeClass" data-id="{{item.id}}" data-name="{{item.name}}">删</text>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view class="card section-card">
+    <view class="section-title">学生目录</view>
+    <input class="field input search-input" placeholder="搜索姓名或账号" value="{{query}}" bindinput="onQueryInput" />
+    <view class="student-list">
+      <view class="student-row" wx:for="{{visibleStudents}}" wx:key="id">
+        <view class="student-head" data-id="{{item.id}}" bindtap="toggleExpand">
+          <view class="student-id">{{index + 1}}</view>
+          <view class="student-main">
+            <view class="student-name">{{item.displayName}}</view>
+            <view class="student-meta muted">账号：{{item.loginName}} · {{item.classLabel}}</view>
+          </view>
+          <view class="expand-mark muted">{{expandedId === item.id ? '收起' : '操作'}}</view>
+        </view>
+        <view class="student-panel" wx:if="{{expandedId === item.id}}">
+          <picker class="panel-picker" mode="selector" range="{{classOptions}}" value="{{item.classIndex}}" data-id="{{item.id}}" bindchange="onClassPicked">
+            <view class="panel-line">
+              <text>移动班级</text>
+              <text class="muted">{{classOptions[item.classIndex]}} ›</text>
+            </view>
+          </picker>
+          <view class="panel-line" data-id="{{item.id}}" data-name="{{item.displayName}}" bindtap="resetPassword">
+            <text>重置密码为 1234</text>
+            <text class="muted">›</text>
+          </view>
+          <view class="panel-line danger-line" data-id="{{item.id}}" data-name="{{item.displayName}}" bindtap="removeStudent">
+            <text>移除学生</text>
+            <text class="muted">›</text>
+          </view>
+        </view>
+      </view>
+      <empty-state wx:if="{{!loading && !visibleStudents.length}}" title="还没有学生" description="用下方表单或 Excel 名单导入添加学生" />
+    </view>
+  </view>
+
+  <view class="card section-card">
+    <view class="section-title">手动添加学生</view>
+    <textarea class="field names-input" placeholder="每行一个，或用逗号分隔&#10;zhangsan&#10;lisi" value="{{addNames}}" maxlength="2000" bindinput="onAddNamesInput" />
+    <view class="hint muted">支持中文、英文、数字、下划线和短横线，最多 100 人。</view>
+    <button class="button-primary" bindtap="addStudents">加入名单</button>
+  </view>
+
+  <view class="card section-card import-entry" bindtap="goImport">
+    <view>
+      <view class="section-title import-title">Excel 批量导入</view>
+      <view class="hint muted">从微信聊天记录选 .xlsx / .csv 名单，预览后确认导入</view>
+    </view>
+    <view class="arrow muted">›</view>
+  </view>
+
   <admin-nav active="students" />
 </view>

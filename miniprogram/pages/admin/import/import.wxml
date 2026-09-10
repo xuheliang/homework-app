@@ -1,0 +1,63 @@
+<view class="page-shell">
+  <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+
+  <view class="card section-card">
+    <view class="section-title">Excel 批量导入</view>
+    <view class="hint muted">支持 .xlsx / .csv（不超过 2MB），读取第一列姓名，表头需为「学生姓名」；重复账号会跳过。</view>
+
+    <picker wx:if="{{classes.length}}" mode="selector" range="{{classNames}}" value="{{classIndex}}" bindchange="onClassChange">
+      <view class="field picker-line">
+        <text>导入到班级</text>
+        <text class="muted">{{classNames[classIndex]}} ›</text>
+      </view>
+    </picker>
+    <view class="field picker-line" wx:else>
+      <text>导入到班级</text>
+      <text class="muted">请先在「班级」页新建班级</text>
+    </view>
+
+    <view class="file-pick" bindtap="chooseFile">
+      <view class="file-name">{{file ? file.name : '从微信聊天记录选择名单文件'}}</view>
+      <view class="muted file-size" wx:if="{{file}}">{{file.sizeText}}</view>
+    </view>
+
+    <button class="button-primary" loading="{{uploading}}" disabled="{{uploading || !file || !classes.length}}" bindtap="uploadPreview">预览导入</button>
+  </view>
+
+  <view class="card section-card" wx:if="{{summary}}">
+    <view class="preview-head">
+      <view class="section-title">预览结果</view>
+      <view class="muted countdown">{{countdown}}</view>
+    </view>
+    <view class="stats">
+      <view class="stat">
+        <text class="stat-num">{{summary.totalRows}}</text>
+        <text class="stat-label muted">总行数</text>
+      </view>
+      <view class="stat">
+        <text class="stat-num good">{{summary.importableCount}}</text>
+        <text class="stat-label muted">可导入</text>
+      </view>
+      <view class="stat">
+        <text class="stat-num">{{summary.skippedCount}}</text>
+        <text class="stat-label muted">跳过</text>
+      </view>
+      <view class="stat" wx:if="{{summary.errorCount}}">
+        <text class="stat-num bad">{{summary.errorCount}}</text>
+        <text class="stat-label muted">错误</text>
+      </view>
+    </view>
+    <view class="hint muted">导入学生的初始密码统一为 1234。</view>
+
+    <view class="issue-list" wx:if="{{summary.issues.length}}">
+      <view class="issue-title">跳过与错误明细</view>
+      <view class="issue-row" wx:for="{{summary.issues}}" wx:key="rowNumber">
+        <text>第 {{item.rowNumber}} 行 · {{item.displayName || '—'}}</text>
+        <text class="muted">{{item.reason}}</text>
+      </view>
+    </view>
+
+    <button class="button-primary" loading="{{committing}}" disabled="{{committing || !summary.canCommit}}" bindtap="commit">确认导入</button>
+    <view class="hint muted center" wx:if="{{!summary.canCommit}}">没有可导入的学生，请更换名单文件。</view>
+  </view>
+</view>

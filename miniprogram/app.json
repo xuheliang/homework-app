@@ -8,7 +8,8 @@
     "pages/reset-password/reset-password",
     "pages/admin/home/home",
     "pages/admin/students/students",
-    "pages/admin/profile/profile"
+    "pages/admin/profile/profile",
+    "pages/admin/import/import"
   ],
   "window": {
     "navigationBarTitleText": "邹邹作业栏",

@@ -1,0 +1,23 @@
+.section-card { margin-bottom: 24rpx; padding: 30rpx 28rpx; }
+.error { margin: 0 8rpx 22rpx; }
+.hint { margin: 16rpx 4rpx 22rpx; font-size: 23rpx; line-height: 1.6; }
+.hint.center { text-align: center; }
+
+.picker-line { display: flex; justify-content: space-between; align-items: center; font-size: 28rpx; }
+
+.file-pick { margin-top: 22rpx; padding: 30rpx 26rpx; border: 2rpx dashed #b9dce5; border-radius: 20rpx; background: #fbfeff; }
+.file-name { font-size: 27rpx; word-break: break-all; }
+.file-size { margin-top: 8rpx; font-size: 22rpx; }
+
+.preview-head { display: flex; justify-content: space-between; align-items: center; }
+.countdown { font-size: 23rpx; }
+.stats { display: flex; gap: 16rpx; margin-top: 24rpx; }
+.stat { flex: 1; padding: 20rpx 0; border-radius: 18rpx; background: #f0f8fa; text-align: center; }
+.stat-num { display: block; font-size: 40rpx; font-weight: 760; }
+.stat-num.good { color: #217a4b; }
+.stat-num.bad { color: #be3f4b; }
+.stat-label { display: block; margin-top: 4rpx; font-size: 22rpx; }
+
+.issue-list { margin: 8rpx 0 24rpx; border-top: 1rpx solid #e7f1f3; }
+.issue-title { padding: 18rpx 4rpx 10rpx; font-size: 25rpx; font-weight: 650; color: #46626d; }
+.issue-row { display: flex; justify-content: space-between; gap: 20rpx; padding: 12rpx 4rpx; font-size: 24rpx; }

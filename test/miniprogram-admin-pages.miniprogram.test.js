@@ -1,0 +1,421 @@
+import { createRequire } from "node:module";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const require = createRequire(import.meta.url);
+
+function registerPage(relativePath, app, wxOverrides = {}) {
+  let definition;
+  globalThis.Page = (value) => { definition = value; };
+  globalThis.getApp = () => app;
+  globalThis.wx = {
+    switchTab: vi.fn(),
+    navigateTo: vi.fn(),
+    navigateBack: vi.fn(),
+    reLaunch: vi.fn(),
+    redirectTo: vi.fn(),
+    showToast: vi.fn(),
+    showModal: vi.fn(),
+    stopPullDownRefresh: vi.fn(),
+    chooseMedia: vi.fn(),
+    previewImage: vi.fn(),
+    chooseMessageFile: vi.fn(),
+    getFileSystemManager: vi.fn(),
+    request: vi.fn(),
+    ...wxOverrides,
+  };
+  const path = require.resolve(`../miniprogram/pages/${relativePath}`);
+  delete require.cache[path];
+  require(path);
+  const page = {
+    ...definition,
+    data: JSON.parse(JSON.stringify(definition.data)),
+    setData(value) { this.data = { ...this.data, ...value }; },
+  };
+  return page;
+}
+
+function adminSession() {
+  return {
+    token: vi.fn(() => "t".repeat(43)),
+    user: vi.fn(() => ({ role: "admin", name: "zouzou" })),
+    save: vi.fn(),
+    clear: vi.fn(),
+    authorizationHeader: vi.fn(() => ({ authorization: `Bearer ${"t".repeat(43)}` })),
+  };
+}
+
+function studentSession(name = "张三") {
+  return {
+    token: vi.fn(() => "t".repeat(43)),
+    user: vi.fn(() => ({ role: "student", name })),
+    save: vi.fn(),
+    clear: vi.fn(),
+    authorizationHeader: vi.fn(() => ({ authorization: `Bearer ${"t".repeat(43)}` })),
+  };
+}
+
+function emptySession() {
+  return {
+    token: vi.fn(() => null),
+    user: vi.fn(() => null),
+    save: vi.fn(),
+    clear: vi.fn(),
+    authorizationHeader: vi.fn(() => ({})),
+  };
+}
+
+function modalConfirm(content = "") {
+  return vi.fn(({ success }) => success({ confirm: true, content }));
+}
+
+const modalCancel = vi.fn(({ success }) => success({ confirm: false }));
+
+function classRouterApi(extra = {}) {
+  return {
+    request: vi.fn(async ({ path, method = "GET" }) => {
+      if (path === "/api/admin/classes" && method === "GET") {
+        return { classes: [{ id: 1, name: "一班", studentCount: 1 }], unassignedCount: 1 };
+      }
+      if (path === "/api/admin/students" && method === "GET") {
+        return {
+          students: [
+            { id: 11, loginName: "zhangsan", displayName: "张三", classId: 1, className: "一班" },
+            { id: 12, loginName: "lisi", displayName: "李四", classId: null, className: null },
+          ],
+        };
+      }
+      if (path in extra) return extra[path]();
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    }),
+  };
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("admin mini program page controllers", () => {
+  it("routes the administrator to the admin home after login", async () => {
+    const api = { request: vi.fn().mockResolvedValue({
+      user: { role: "admin", name: "zouzou" },
+      sessionToken: "t".repeat(43),
+    }) };
+    const page = registerPage("login/login.js", {
+      globalData: { api, session: emptySession() },
+    });
+    page.setData({ name: "zouzou", password: "1234" });
+
+    await page.submit();
+
+    expect(page.data.error).toBe("");
+    expect(globalThis.wx.reLaunch).toHaveBeenCalledWith({ url: "/pages/admin/home/home" });
+    expect(globalThis.wx.switchTab).not.toHaveBeenCalled();
+  });
+
+  it("splits the manual roster, posts it, and reloads the directory", async () => {
+    const api = classRouterApi({
+      "/api/admin/students": vi.fn(async () => ({
+        added: 2,
+        duplicates: ["lisi"],
+        students: [],
+      })),
+    });
+    const page = registerPage("admin/students/students.js", {
+      globalData: { api, session: adminSession() },
+    });
+    await page.load();
+    page.setData({ addNames: "王五,\n赵六，lisi" });
+
+    await page.addStudents();
+
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/students",
+      method: "POST",
+      data: { names: ["王五", "赵六", "lisi"] },
+      header: { "content-type": "application/json" },
+    }));
+    expect(globalThis.wx.showToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: expect.stringContaining("跳过 1"),
+    }));
+    expect(page.data.addNames).toBe("");
+  });
+
+  it("filters the directory by class chip and by search keyword", async () => {
+    const api = classRouterApi();
+    const page = registerPage("admin/students/students.js", {
+      globalData: { api, session: adminSession() },
+    });
+    await page.load();
+
+    expect(page.data.classOptions).toEqual(["未分组", "一班"]);
+    expect(page.data.visibleStudents).toEqual([
+      expect.objectContaining({ id: 11, classLabel: "一班", classIndex: 1 }),
+      expect.objectContaining({ id: 12, classLabel: "未分组", classIndex: 0 }),
+    ]);
+
+    page.changeFilter({ currentTarget: { dataset: { key: "unassigned" } } });
+    expect(page.data.visibleStudents.map((student) => student.id)).toEqual([12]);
+
+    page.changeFilter({ currentTarget: { dataset: { key: "all" } } });
+    page.setData({ query: "zhang" });
+    page.applyFilter();
+    expect(page.data.visibleStudents.map((student) => student.id)).toEqual([11]);
+  });
+
+  it("creates, renames, and deletes classes behind confirmations", async () => {
+    const api = classRouterApi({
+      "/api/admin/classes": vi.fn(async () => ({ class: { id: 2, name: "二班" } })),
+    });
+    const page = registerPage("admin/students/students.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: modalConfirm("二班 ") });
+    await page.load();
+
+    page.setData({ className: "  " });
+    await page.createClass();
+    expect(page.data.error).toBe("请输入班级名称");
+
+    page.setData({ className: "二班" });
+    await page.createClass();
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/classes",
+      method: "POST",
+      data: { name: "二班" },
+    }));
+
+    await page.renameClass({ currentTarget: { dataset: { id: 1, name: "一班" } } });
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/classes/1",
+      method: "PATCH",
+      data: { name: "二班" },
+    }));
+
+    await page.removeClass({ currentTarget: { dataset: { id: 1, name: "一班" } } });
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/classes/1",
+      method: "DELETE",
+      data: JSON.stringify({ confirm: "DELETE_CLASS" }),
+    }));
+  });
+
+  it("keeps destructive class actions silent when the modal is cancelled", async () => {
+    const api = classRouterApi();
+    const page = registerPage("admin/students/students.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: modalCancel });
+    await page.load();
+
+    await page.removeClass({ currentTarget: { dataset: { id: 1, name: "一班" } } });
+    const calls = api.request.mock.calls.filter(([options]) => options.method === "DELETE");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("moves students between groups and runs row actions with confirm tokens", async () => {
+    const api = classRouterApi({
+      "/api/admin/students/11/reset-password": vi.fn(async () => ({})),
+    });
+    const page = registerPage("admin/students/students.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: modalConfirm() });
+    await page.load();
+
+    await page.onClassPicked({ currentTarget: { dataset: { id: 11 } }, detail: { value: "0" } });
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/students/11/class",
+      method: "PATCH",
+      data: { classId: null },
+    }));
+
+    await page.onClassPicked({ currentTarget: { dataset: { id: 12 } }, detail: { value: "1" } });
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/students/12/class",
+      method: "PATCH",
+      data: { classId: 1 },
+    }));
+
+    await page.resetPassword({ currentTarget: { dataset: { id: 11, name: "张三" } } });
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/students/11/reset-password",
+      method: "POST",
+      data: { confirm: "RESET_STUDENT_PASSWORD" },
+    }));
+
+    await page.removeStudent({ currentTarget: { dataset: { id: 11, name: "张三" } } });
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/students/11",
+      method: "DELETE",
+    }));
+  });
+
+  it("accepts a roster file from chat and uploads it as a Bearer multipart preview", async () => {
+    const api = { request: vi.fn(async ({ path }) => {
+      if (path === "/api/admin/classes") {
+        return { classes: [{ id: 3, name: "三年二班", studentCount: 0 }], unassignedCount: 0 };
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    }) };
+    const previewResponse = {
+      statusCode: 200,
+      data: {
+        token: "preview-token",
+        // 过期时间留出约 1 分钟缓冲，floor 后倒计时文本稳定为 15 分钟。
+        expiresAt: Date.now() + 16 * 60_000,
+        preview: {
+          totalRows: 2,
+          importable: [{ rowNumber: 1, displayName: "王五", loginName: "王五" }],
+          fileDuplicates: [],
+          existing: [{ rowNumber: 2, displayName: "lisi", loginName: "lisi", reason: "账号已存在" }],
+          invalid: [],
+        },
+      },
+    };
+    const wxOverrides = {
+      chooseMessageFile: vi.fn(({ success }) => success({
+        tempFiles: [{ path: "wxfile://roster.csv", name: "roster.csv", size: 2048 }],
+      })),
+      getFileSystemManager: vi.fn(() => ({
+        readFile: vi.fn(({ success }) => success({ data: new ArrayBuffer(12) })),
+      })),
+      request: vi.fn(({ success }) => success(previewResponse)),
+    };
+    const page = registerPage("admin/import/import.js", {
+      globalData: { api, apiBaseUrl: "https://api.test/", session: adminSession() },
+    }, wxOverrides);
+    await page.loadClasses();
+
+    page.chooseFile();
+    expect(page.data.file).toEqual(expect.objectContaining({ name: "roster.csv", sizeText: "2 KB" }));
+
+    await page.uploadPreview();
+
+    const [options] = globalThis.wx.request.mock.calls.at(-1);
+    expect(options.url).toBe("https://api.test/api/admin/student-imports/preview");
+    expect(options.method).toBe("POST");
+    expect(options.header.authorization).toBe(`Bearer ${"t".repeat(43)}`);
+    expect(options.header["content-type"]).toMatch(/^multipart\/form-data; boundary=/);
+    expect(options.data).toBeInstanceOf(ArrayBuffer);
+    expect(page.data.summary).toEqual(expect.objectContaining({
+      totalRows: 2,
+      importableCount: 1,
+      skippedCount: 1,
+      errorCount: 0,
+      canCommit: true,
+    }));
+    expect(page.data.countdown).toBe("15 分钟内有效");
+
+    api.request.mockResolvedValueOnce({ added: 1, skipped: 0 });
+    await page.commit();
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/student-imports/commit",
+      method: "POST",
+      data: { token: "preview-token" },
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 950));
+    expect(globalThis.wx.navigateBack).toHaveBeenCalled();
+    page.onUnload();
+  });
+
+  it("rejects oversized or wrong-type roster files before reading them", async () => {
+    const api = { request: vi.fn(async () => ({ classes: [], unassignedCount: 0 })) };
+    const oversize = registerPage("admin/import/import.js", {
+      globalData: { api, apiBaseUrl: "https://api.test", session: adminSession() },
+    }, {
+      chooseMessageFile: vi.fn(({ success }) => success({
+        tempFiles: [{ path: "wxfile://big.xlsx", name: "big.xlsx", size: 3 * 1024 * 1024 }],
+      })),
+      getFileSystemManager: vi.fn(() => ({ readFile: vi.fn() })),
+    });
+    oversize.chooseFile();
+    expect(oversize.data.error).toBe("文件超过 2MB，请拆分名单后重试");
+    expect(oversize.data.file).toBe(null);
+
+    const wrongType = registerPage("admin/import/import.js", {
+      globalData: { api, apiBaseUrl: "https://api.test", session: adminSession() },
+    }, {
+      chooseMessageFile: vi.fn(({ success }) => success({
+        tempFiles: [{ path: "wxfile://list.txt", name: "list.txt", size: 10 }],
+      })),
+      getFileSystemManager: vi.fn(() => ({ readFile: vi.fn() })),
+    });
+    wrongType.chooseFile();
+    expect(wrongType.data.error).toBe("只支持 .xlsx 或 .csv 文件");
+  });
+
+  it("resets an expired preview on commit and asks for a new one", async () => {
+    const api = { request: vi.fn(async ({ path }) => {
+      if (path === "/api/admin/classes") {
+        return { classes: [{ id: 3, name: "三年二班", studentCount: 0 }], unassignedCount: 0 };
+      }
+      if (path === "/api/admin/student-imports/commit") {
+        const error = new Error("导入预览不存在或已过期");
+        error.status = 404;
+        throw error;
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    }) };
+    const page = registerPage("admin/import/import.js", {
+      globalData: { api, apiBaseUrl: "https://api.test", session: adminSession() },
+    }, {
+      chooseMessageFile: vi.fn(),
+      getFileSystemManager: vi.fn(),
+      request: vi.fn(),
+    });
+    await page.loadClasses();
+    page.setData({
+      file: { name: "roster.csv", path: "wxfile://roster.csv", size: 2048, sizeText: "2 KB" },
+      preview: { token: "expired-token", expiresAt: Date.now() + 1000 },
+      summary: { canCommit: true, totalRows: 1, importableCount: 1, skippedCount: 0, errorCount: 0, issues: [] },
+    });
+
+    await page.commit();
+
+    expect(page.data.preview).toBe(null);
+    expect(page.data.summary).toBe(null);
+    expect(page.data.file).toBe(null);
+    expect(page.data.error).toContain("已过期");
+  });
+});
+
+describe("role guards on student pages", () => {
+  it("sends an administrator away from the student home, reminders, and detail pages", async () => {
+    const api = { request: vi.fn() };
+    const app = { globalData: { api, session: adminSession() } };
+
+    const home = registerPage("assignments/assignments.js", app);
+    home.onShow();
+    expect(globalThis.wx.reLaunch).toHaveBeenCalledWith({ url: "/pages/admin/home/home" });
+    expect(api.request).not.toHaveBeenCalled();
+
+    const reminders = registerPage("reminders/reminders.js", app);
+    reminders.onShow();
+    expect(globalThis.wx.reLaunch).toHaveBeenCalledWith({ url: "/pages/admin/home/home" });
+    expect(api.request).not.toHaveBeenCalled();
+
+    const detail = registerPage("assignment-detail/assignment-detail.js", app);
+    detail.onLoad({ id: "7" });
+    expect(globalThis.wx.reLaunch).toHaveBeenCalledWith({ url: "/pages/admin/status/status?id=7" });
+    detail.onLoad({ id: "abc" });
+    expect(globalThis.wx.reLaunch).toHaveBeenLastCalledWith({ url: "/pages/admin/home/home" });
+  });
+
+  it("keeps students on their pages and redirects missing sessions to login", async () => {
+    const api = { request: vi.fn() };
+    const studentApp = { globalData: { api, session: studentSession() } };
+
+    const home = registerPage("assignments/assignments.js", studentApp);
+    home.onShow();
+    expect(globalThis.wx.reLaunch).not.toHaveBeenCalled();
+    expect(api.request).toHaveBeenCalled();
+
+    const emptyApp = { globalData: { api, session: emptySession() } };
+    const profile = registerPage("profile/profile.js", emptyApp);
+    profile.onShow();
+    expect(globalThis.wx.reLaunch).toHaveBeenCalledWith({ url: "/pages/login/login" });
+
+    const adminOnProfile = registerPage("profile/profile.js", {
+      globalData: { api, session: adminSession() },
+    });
+    adminOnProfile.onShow();
+    expect(globalThis.wx.reLaunch).toHaveBeenLastCalledWith({ url: "/pages/admin/home/home" });
+  });
+});
