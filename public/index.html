@@ -100,6 +100,18 @@
                   </div>
                   <div id="question-builder" class="question-builder"></div>
                 </section>
+                <section class="question-section" aria-labelledby="attachment-title">
+                  <div class="label-row">
+                    <div>
+                      <label id="attachment-title">附件（可选）</label>
+                      <small class="field-note">最多 9 个；图片单个不超过 8 MiB，PDF 不超过 10 MiB。学生可查看图片、下载保存 PDF。</small>
+                    </div>
+                    <label class="button compact-button" for="attachment-input">＋ 添加附件</label>
+                  </div>
+                  <input id="attachment-input" type="file" multiple hidden
+                         accept="image/jpeg,image/png,image/webp,image/gif,application/pdf" />
+                  <ul id="attachment-list" class="attachment-list" aria-live="polite"></ul>
+                </section>
                 <button class="button button-primary" type="submit">发布作业 <span aria-hidden="true">↗</span></button>
               </form>
             </section>

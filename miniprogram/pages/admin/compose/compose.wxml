@@ -28,6 +28,23 @@
       </view>
     </view>
 
+    <view class="label-row questions-row">
+      <view class="section-title">附件（可选）</view>
+      <view class="attachment-actions">
+        <view class="link-action" bindtap="chooseAttachmentImage">＋ 图片</view>
+        <view class="link-action" bindtap="chooseAttachmentPdf">＋ PDF</view>
+      </view>
+    </view>
+    <view class="hint muted">最多 9 个；图片单个不超过 8 MiB，PDF 不超过 10 MiB。学生可查看图片、下载保存 PDF。</view>
+    <view class="attachment-row" wx:for="{{attachments}}" wx:key="key">
+      <text class="attachment-icon">{{item.kind === 'pdf' ? '📄' : '🖼'}}</text>
+      <view class="attachment-info">
+        <view class="attachment-name">{{item.name}}</view>
+        <view class="muted attachment-meta">{{item.sizeText}} · {{item.statusText}}</view>
+      </view>
+      <view class="link-action danger" data-key="{{item.key}}" bindtap="removeAttachment">删除</view>
+    </view>
+
     <view class="divider"></view>
 
     <view class="picker-row due-row">

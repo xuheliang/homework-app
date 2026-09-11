@@ -31,3 +31,9 @@
 .feedback-card { background: #fff9ec; border-color: #f5dfaa; }
 .feedback-title { color: #96580f; font-weight: 700; font-size: 24rpx; }
 .feedback-text { margin-top: 10rpx; font-size: 26rpx; line-height: 1.6; }
+
+.attachment-row { display: flex; align-items: center; gap: 18rpx; margin-top: 18rpx; padding: 18rpx 20rpx; border: 1rpx solid #e2eff4; border-radius: 18rpx; background: #fbfeff; }
+.attachment-icon { font-size: 36rpx; }
+.attachment-info { flex: 1; min-width: 0; }
+.attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 27rpx; font-weight: 650; }
+.attachment-meta { margin-top: 4rpx; font-size: 22rpx; }

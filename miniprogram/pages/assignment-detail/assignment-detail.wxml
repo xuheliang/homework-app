@@ -7,6 +7,18 @@
       <view class="content">{{assignment.content}}</view>
       <view class="late" wx:if="{{assignment.submission && assignment.submission.isLate}}">本次记录为补交</view>
 
+      <block wx:if="{{attachments.length}}">
+        <view class="divider"></view>
+        <view class="section-head"><view class="block-title">作业附件</view><text class="muted count">{{attachments.length}} 个</text></view>
+        <view class="attachment-row" wx:for="{{attachments}}" wx:key="attachmentId" data-index="{{index}}" bindtap="openAttachment">
+          <text class="attachment-icon">{{item.isPdf ? '📄' : '🖼'}}</text>
+          <view class="attachment-info">
+            <view class="attachment-name">{{item.fileName}}</view>
+            <view class="muted attachment-meta">{{item.sizeText}} · {{item.isPdf ? '点击下载查看' : '点击查看'}}</view>
+          </view>
+        </view>
+      </block>
+
       <block wx:if="{{assignment.submission}}">
         <view class="divider"></view>
         <view class="section-head"><view class="block-title">已提交内容</view><status-pill label="第 {{assignment.submission.version}} 版" tone="green" /></view>

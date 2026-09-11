@@ -230,6 +230,100 @@ describe("student mini program page controllers", () => {
     }]);
   });
 
+  it("previews image attachments and opens PDFs in the document viewer", async () => {
+    const api = {
+      request: vi.fn(async ({ path }) => {
+        if (path === "/api/assignments") {
+          return { assignments: [{
+            id: 7,
+            dueAt: Date.UTC(2026, 8, 12, 12),
+            content: "看图做题",
+            questions: [],
+            submission: null,
+            attachments: [
+              { id: 71, fileName: "题目.png", contentType: "image/png", fileSize: 100 },
+              { id: 72, fileName: "材料.pdf", contentType: "application/pdf", fileSize: 200 },
+            ],
+          }] };
+        }
+        if (path === "/api/assignments/7/attachment-links") {
+          return { attachments: [
+            { attachmentId: 71, url: "/api/attachments/71" },
+            { attachmentId: 72, url: "/api/attachments/72" },
+          ] };
+        }
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+      downloadImage: vi.fn().mockResolvedValue("wxfile://usr/attachment-71.png"),
+      downloadFile: vi.fn().mockResolvedValue("wxfile://usr/attachment-72.pdf"),
+    };
+    const openDocument = vi.fn(({ success }) => success());
+    const previewImage = vi.fn(({ success }) => success());
+    const page = registerPage("assignment-detail/assignment-detail.js", {
+      globalData: { api, session: {} },
+    }, { openDocument, previewImage });
+    page.setData({ assignmentId: 7 });
+
+    await page.load();
+    await vi.waitFor(() => expect(page.data.attachments).toHaveLength(2));
+    expect(page.data.attachments[0]).toEqual(expect.objectContaining({
+      fileName: "题目.png", isPdf: false, url: "/api/attachments/71",
+    }));
+    expect(page.data.attachments[1]).toEqual(expect.objectContaining({
+      fileName: "材料.pdf", isPdf: true, sizeText: expect.any(String),
+    }));
+
+    await page.openAttachment({ currentTarget: { dataset: { index: 0 } } });
+    expect(api.downloadImage).toHaveBeenCalledWith({
+      path: "/api/attachments/71",
+      cacheKey: "attachment-71",
+    });
+    expect(previewImage).toHaveBeenCalledWith(expect.objectContaining({
+      urls: ["wxfile://usr/attachment-71.png"],
+    }));
+
+    await page.openAttachment({ currentTarget: { dataset: { index: 1 } } });
+    expect(api.downloadFile).toHaveBeenCalledWith({
+      path: "/api/attachments/72",
+      cacheKey: "attachment-72",
+      fileName: "材料.pdf",
+    });
+    expect(openDocument).toHaveBeenCalledWith(expect.objectContaining({
+      filePath: "wxfile://usr/attachment-72.pdf",
+      fileType: "pdf",
+      showMenu: true,
+    }));
+  });
+
+  it("keeps the attachment list visible with empty urls when link fetch fails", async () => {
+    const api = {
+      request: vi.fn(async ({ path }) => {
+        if (path === "/api/assignments") {
+          return { assignments: [{
+            id: 7, dueAt: Date.UTC(2026, 8, 12, 12), content: "看图做题",
+            questions: [], submission: null,
+            attachments: [{ id: 71, fileName: "材料.pdf", contentType: "application/pdf", fileSize: 200 }],
+          }] };
+        }
+        if (path === "/api/assignments/7/attachment-links") throw new Error("offline");
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+    };
+    const page = registerPage("assignment-detail/assignment-detail.js", {
+      globalData: { api, session: {} },
+    });
+    page.setData({ assignmentId: 7 });
+
+    await page.load();
+    await vi.waitFor(() => expect(page.data.attachments).toHaveLength(1));
+    expect(page.data.attachments[0].url).toBe("");
+
+    await page.openAttachment({ currentTarget: { dataset: { index: 0 } } });
+    expect(wx.showToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "附件链接失效，请重新进入",
+    }));
+  });
+
   it("maps the photo comment, overall comment, and per-question comments onto the detail page", async () => {
     const api = { request: vi.fn(async ({ path }) => {
       if (path === "/api/assignments") {

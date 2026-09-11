@@ -79,7 +79,7 @@ describe("manual Beijing-month cleanup", () => {
     });
     const expected = await response.json<{
       month: string; assignments: number; targets: number; submissions: number;
-      originals: number; thumbnails: number; bytes: number;
+      originals: number; thumbnails: number; attachments: number; bytes: number;
     }>();
 
     expect(response.status).toBe(200);
@@ -90,6 +90,7 @@ describe("manual Beijing-month cleanup", () => {
       submissions: 1,
       originals: 2,
       thumbnails: 2,
+      attachments: 0,
       bytes: 24,
     });
     const removed = await api("/api/admin/cleanup/monthly", {

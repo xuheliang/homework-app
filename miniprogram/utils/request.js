@@ -26,6 +26,16 @@ function imageExtension(headers = {}) {
   return "jpg";
 }
 
+// 附件（PDF 等）的落地扩展名：优先取原始文件名后缀，兜底看响应头。
+function attachmentExtension(headers = {}, fileName = "") {
+  const name = String(fileName);
+  const fromName = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  if (/^[a-z0-9]{1,8}$/.test(fromName)) return fromName;
+  const contentType = String(headers["content-type"] || headers["Content-Type"] || "").toLowerCase();
+  if (contentType.includes("pdf")) return "pdf";
+  return imageExtension(headers);
+}
+
 function writeImage(wx, filePath, data) {
   return new Promise((resolve, reject) => {
     wx.getFileSystemManager().writeFile({ filePath, data, success: () => resolve(filePath), fail: reject });
@@ -88,6 +98,48 @@ function createApiClient({ wx, baseUrl, session }) {
             try {
               const safeKey = String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_");
               const filePath = `${wx.env.USER_DATA_PATH}/${safeKey}.${imageExtension(response.header)}`;
+              const saved = await writeImage(wx, filePath, response.data);
+              if (cacheKey) wx.setStorageSync(storeKey, saved);
+              resolve(saved);
+            } catch (error) {
+              reject(normalizeApiError(error));
+            }
+          },
+          fail(error) {
+            reject(normalizeApiError(error));
+          },
+        });
+      });
+    },
+    // 通用文件下载（PDF 等作业附件）：与 downloadImage 同一缓存模式。
+    downloadFile({ path, cacheKey, fileName = "" }) {
+      return new Promise((resolve, reject) => {
+        const storeKey = `filecache_${String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_")}`;
+        const cached = cacheKey ? wx.getStorageSync(storeKey) : "";
+        if (cached) {
+          try {
+            wx.getFileSystemManager().accessSync(cached);
+            resolve(cached);
+            return;
+          } catch (_) {
+            wx.removeStorageSync(storeKey);
+          }
+        }
+        wx.request({
+          url: path.startsWith("https://") ? path : `${root}${path}`,
+          method: "GET",
+          responseType: "arraybuffer",
+          header: session.authorizationHeader(),
+          async success(response) {
+            if (response.statusCode < 200 || response.statusCode >= 300) {
+              if (response.statusCode === 401) rejectSession();
+              reject(normalizeApiError(response));
+              return;
+            }
+            try {
+              const safeKey = String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_");
+              const extension = attachmentExtension(response.header, fileName);
+              const filePath = `${wx.env.USER_DATA_PATH}/${safeKey}.${extension}`;
               const saved = await writeImage(wx, filePath, response.data);
               if (cacheKey) wx.setStorageSync(storeKey, saved);
               resolve(saved);

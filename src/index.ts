@@ -63,6 +63,7 @@ import {
   addSubmissionDraftImage,
   adminPasswordHash,
   assignmentStatus,
+  ATTACHMENT_UPLOAD_TTL_MS,
   changeAdminPassword,
   changeStudentPassword,
   type AssignmentView,
@@ -81,18 +82,22 @@ import {
   deleteSessionRecord,
   deleteArchivedAssignment,
   deleteStudent,
+  discardAttachmentUpload,
   discardReferencedQueuedImageKeys,
   expireSubmissionDrafts,
   listAdminAssignments,
+  listAssignmentAttachmentsForSession,
   listClasses,
   listReminderInputs,
   listReminderReads,
   listStudentAssignments,
   listStudents,
   insertStudents,
+  loadAttachmentForSession,
   markImageDeletesFailed,
   markImageDeletesSucceeded,
   markReminderRead,
+  MAX_ATTACHMENTS_PER_ASSIGNMENT,
   previewMonthlyCleanup,
   queuedImageKeys,
   queueImageDeletionKeys,
@@ -106,10 +111,12 @@ import {
   renameClass,
   saveStudentImportPreview,
   searchStudents,
+  stageAttachmentUpload,
   studentImportPreview,
   studentCredentialsById,
   studentCredentialsByLogin,
   studentSecurityQuestionByLogin,
+  sweepExpiredAttachments,
   SubmissionNotEligibleError,
   SubmissionFeedbackTargetError,
   SubmissionDraftError,
@@ -791,15 +798,37 @@ async function addAssignment(request: Request, env: Env): Promise<Response> {
     includeStudentIds,
     excludeStudentIds,
   }));
+  const attachmentUploadKeys = parseAttachmentUploadKeys(body.attachmentUploadKeys);
   try {
-    const assignment = await createAssignmentRecord(env.DB, content, dueAt, studentIds, questions);
+    const assignment = await createAssignmentRecord(
+      env.DB,
+      content,
+      dueAt,
+      studentIds,
+      questions,
+      attachmentUploadKeys,
+    );
     return json({ assignment }, 201);
   } catch (error) {
     if (error instanceof Error && error.message === "INVALID_TARGETS") {
       throw new ApiError(400, "选中的学生不存在或已停用");
     }
+    if (error instanceof Error && error.message === "INVALID_ATTACHMENTS") {
+      throw new ApiError(400, "附件已失效，请重新上传");
+    }
+    if (error instanceof Error && error.message === "ATTACHMENTS_TOO_LARGE") {
+      throw new ApiError(400, "附件总大小不能超过 40 MiB");
+    }
     throw error;
   }
+}
+
+function parseAttachmentUploadKeys(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > MAX_ATTACHMENTS_PER_ASSIGNMENT) {
+    throw new ApiError(400, `附件最多 ${MAX_ATTACHMENTS_PER_ASSIGNMENT} 个`);
+  }
+  return value.map((entry) => parseIdempotencyKey(entry, "附件标识"));
 }
 
 async function editAssignment(
@@ -929,6 +958,8 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGE_COUNT = 12;
 const MAX_REQUEST_IMAGE_BYTES = 24 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES = 200 * 1024;
+const ATTACHMENT_TYPES = new Set([...IMAGE_TYPES, "application/pdf"]);
+const MAX_ATTACHMENT_PDF_BYTES = 10 * 1024 * 1024;
 
 function imageExtension(contentType: string): string {
   return {
@@ -937,6 +968,26 @@ function imageExtension(contentType: string): string {
     "image/webp": "webp",
     "image/gif": "gif",
   }[contentType] ?? "img";
+}
+
+function attachmentExtension(contentType: string): string {
+  return contentType === "application/pdf" ? "pdf" : imageExtension(contentType);
+}
+
+// 附件名只用于展示和下载头：去掉控制字符与路径分隔符，限制长度。
+function sanitizeAttachmentFileName(value: string): string {
+  const cleaned = value
+    .replace(/[\x00-\x1F\x7F/\\]/g, " ")
+    .trim()
+    .slice(0, 120);
+  return cleaned || "附件";
+}
+
+function contentDispositionFileName(fileName: string): string {
+  const encoded = encodeURIComponent(fileName).replace(/['()*]/g, (char) => (
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+  ));
+  return `filename*=UTF-8''${encoded}`;
 }
 
 async function submitImage(
@@ -1455,6 +1506,143 @@ async function readSubmissionImageLinks(
   });
 }
 
+async function uploadAttachment(request: Request, env: Env): Promise<Response> {
+  requireMutationSource(request);
+  await requireAdmin(request, env);
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new ApiError(400, "附件上传内容无效");
+  }
+  const fileFields = form.getAll("file");
+  if (fileFields.length !== 1 || !(fileFields[0] instanceof File)) {
+    throw new ApiError(400, "请选择一个附件文件");
+  }
+  const file = fileFields[0];
+  const uploadKey = parseIdempotencyKey(form.get("uploadKey"), "附件标识");
+  if (!ATTACHMENT_TYPES.has(file.type)) {
+    throw new ApiError(415, "仅支持 JPG、PNG、WebP、GIF 图片或 PDF 文件");
+  }
+  if (file.size === 0) throw new ApiError(400, "附件不能为空");
+  if (file.type === "application/pdf" && file.size > MAX_ATTACHMENT_PDF_BYTES) {
+    throw new ApiError(413, "PDF 不能超过 10 MiB");
+  }
+  if (file.type !== "application/pdf" && file.size > MAX_IMAGE_BYTES) {
+    throw new ApiError(413, "图片不能超过 8 MiB");
+  }
+  const fileName = sanitizeAttachmentFileName(file.name);
+  const now = Date.now();
+  const staged = await stageAttachmentUpload(env.DB, {
+    uploadKey,
+    objectKey: `attachments/${crypto.randomUUID()}.${attachmentExtension(file.type)}`,
+    fileName,
+    contentType: file.type,
+    fileSize: file.size,
+    now,
+    expiresAt: now + ATTACHMENT_UPLOAD_TTL_MS,
+  });
+  if (staged === "CLAIMED") throw new ApiError(409, "附件已随作业发布，不能重复上传");
+  // 幂等重试（同 uploadKey）复用首次登记的对象键；内容不一致说明标识被误用。
+  if (
+    staged.contentType !== file.type
+    || staged.fileSize !== file.size
+    || staged.fileName !== fileName
+  ) {
+    throw new ApiError(409, "附件标识已被其他文件使用");
+  }
+  try {
+    await putImagesWithRollback(env.SUBMISSIONS, [
+      { key: staged.objectKey, value: await file.arrayBuffer() },
+    ]);
+  } catch (error) {
+    await queueFailedFreshImageCleanup(env, error);
+    throw error;
+  }
+  return json({
+    attachment: {
+      uploadKey: staged.uploadKey,
+      fileName: staged.fileName,
+      contentType: staged.contentType,
+      fileSize: staged.fileSize,
+    },
+  }, 201);
+}
+
+async function discardAttachment(request: Request, env: Env, uploadKeyText: string): Promise<Response> {
+  requireMutationSource(request);
+  await requireAdmin(request, env);
+  const uploadKey = parseIdempotencyKey(uploadKeyText, "附件标识");
+  const objectKey = await discardAttachmentUpload(env.DB, uploadKey);
+  // 对象删除走队列（失败可重试）；已认领的附件不在此处删除（assignment_id 非空时 DELETE 不匹配）。
+  if (objectKey) {
+    await queueImageDeletionKeys(env.DB, [objectKey]);
+    await flushImageDeletionQueueBestEffort(env);
+  }
+  return new Response(null, { status: 204 });
+}
+
+async function readAttachmentLinks(
+  request: Request,
+  env: Env,
+  assignmentIdText: string,
+): Promise<Response> {
+  const session = requireSession(await getSession(request, env));
+  const assignmentId = parseAssignmentId(assignmentIdText);
+  const attachments = await listAssignmentAttachmentsForSession(env.DB, assignmentId, session);
+  if (attachments === "FORBIDDEN") throw new ApiError(403, "没有访问权限");
+  // 与 readSubmissionImageLinks 同款：分批签名，失败批次回退鉴权代理路径。
+  const keys = attachments.map((attachment) => attachment.objectKey);
+  const imageStore: HomeworkImageStore = env.SUBMISSIONS;
+  const signed: Map<string, string> = new Map();
+  if (imageStore.signedUrls) {
+    const BATCH = 50;
+    for (let start = 0; start < keys.length; start += BATCH) {
+      const batch = keys.slice(start, start + BATCH);
+      try {
+        const batchUrls = await imageStore.signedUrls(batch, 600);
+        for (const [key, url] of batchUrls) signed.set(key, url);
+      } catch {
+        // 这一批签名失败，留空，下面按 key 回退代理路径。
+      }
+    }
+  }
+  return json({
+    attachments: attachments.map((attachment) => ({
+      attachmentId: attachment.attachmentId,
+      fileName: attachment.fileName,
+      contentType: attachment.contentType,
+      fileSize: attachment.fileSize,
+      url: signed.get(attachment.objectKey) ?? `/api/attachments/${attachment.attachmentId}`,
+    })),
+  });
+}
+
+async function readAttachment(request: Request, env: Env, attachmentIdText: string): Promise<Response> {
+  const session = requireSession(await getSession(request, env));
+  const attachmentId = Number(attachmentIdText);
+  if (!Number.isSafeInteger(attachmentId) || attachmentId <= 0) {
+    throw new ApiError(400, "附件编号无效");
+  }
+  const attachment = await loadAttachmentForSession(env.DB, attachmentId, session);
+  if (attachment === "NOT_FOUND") throw new ApiError(404, "附件不存在");
+  if (attachment === "FORBIDDEN") throw new ApiError(403, "没有访问权限");
+  const value = await getImage(env.SUBMISSIONS, attachment.objectKey);
+  if (!value) throw new ApiError(404, "附件暂时不可用，请稍后刷新");
+  return new Response(value, {
+    headers: {
+      "content-type": attachment.contentType,
+      "content-length": String(attachment.fileSize),
+      // 对象键为 uuid 不可变，允许客户端长缓存；图片内联预览，PDF 作为下载。
+      "cache-control": "private, max-age=31536000, immutable",
+      "content-disposition": attachment.contentType === "application/pdf"
+        ? `attachment; ${contentDispositionFileName(attachment.fileName)}`
+        : "inline",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 function cleanupBounds(month: string) {
   const bounds = beijingMonthBounds(month);
   if (bounds.end > Date.now()) throw new ApiError(400, "只能清理已结束的月份");
@@ -1466,7 +1654,7 @@ function parseCleanupExpected(value: unknown, month: string): MonthlyCleanupPrev
     throw new ApiError(400, "清理预览数据无效");
   }
   const input = value as Record<string, unknown>;
-  const fields = ["assignments", "targets", "submissions", "originals", "thumbnails", "bytes"] as const;
+  const fields = ["assignments", "targets", "submissions", "originals", "thumbnails", "attachments", "bytes"] as const;
   const numbers = Object.fromEntries(fields.map((field) => {
     const number = input[field];
     if (!Number.isSafeInteger(number) || (number as number) < 0) {
@@ -1641,6 +1829,25 @@ export async function handleRequest(
       if (request.method === "POST" && url.pathname === "/api/admin/assignments") {
         return await addAssignment(request, env);
       }
+      if (request.method === "POST" && url.pathname === "/api/admin/attachment-uploads") {
+        return await uploadAttachment(request, env);
+      }
+      const attachmentUploadMatch = url.pathname.match(
+        /^\/api\/admin\/attachment-uploads\/([A-Za-z0-9_-]+)$/,
+      );
+      if (request.method === "DELETE" && attachmentUploadMatch) {
+        return await discardAttachment(request, env, attachmentUploadMatch[1]);
+      }
+      const attachmentLinksMatch = url.pathname.match(
+        /^\/api\/assignments\/(\d+)\/attachment-links$/,
+      );
+      if (request.method === "GET" && attachmentLinksMatch) {
+        return await readAttachmentLinks(request, env, attachmentLinksMatch[1]);
+      }
+      const attachmentMatch = url.pathname.match(/^\/api\/attachments\/(\d+)$/);
+      if (request.method === "GET" && attachmentMatch) {
+        return await readAttachment(request, env, attachmentMatch[1]);
+      }
       const assignmentStatusMatch = url.pathname.match(
         /^\/api\/admin\/assignments\/(\d+)\/status$/,
       );
@@ -1718,6 +1925,10 @@ export default {
   scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
     ctx.waitUntil((async () => {
       await expireSubmissionDrafts(env.DB, Date.now(), 200);
+      const expiredAttachmentKeys = await sweepExpiredAttachments(env.DB, Date.now());
+      if (expiredAttachmentKeys.length > 0) {
+        await queueImageDeletionKeys(env.DB, expiredAttachmentKeys);
+      }
       await flushImageDeletionQueue(env);
     })().catch((error) => {
       console.error("Scheduled image deletion queue flush failed", error);

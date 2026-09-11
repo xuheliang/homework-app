@@ -186,3 +186,53 @@ describe("widen image position migration", () => {
     await env.DB.prepare("DELETE FROM submission_drafts WHERE id = 'widen-draft'").run();
   });
 });
+
+describe("assignment attachments migration", () => {
+  it("creates the attachment table with type check and staging indexes", async () => {
+    const table = await env.DB.prepare(
+      `SELECT name FROM sqlite_schema
+        WHERE type = 'table' AND name = 'assignment_attachments'`,
+    ).first<{ name: string }>();
+    expect(table?.name).toBe("assignment_attachments");
+
+    const indexes = await env.DB.prepare(
+      `SELECT name FROM sqlite_schema
+        WHERE type = 'index' AND tbl_name = 'assignment_attachments'`,
+    ).all<{ name: string }>();
+    expect(indexes.results.map((row) => row.name)).toEqual(
+      expect.arrayContaining(["idx_attachments_assignment", "idx_attachments_expiry"]),
+    );
+
+    // 暂存行：assignment_id 可为空；文件类型白名单
+    await env.DB.prepare(
+      `INSERT INTO assignment_attachments
+         (assignment_id, upload_key, object_key, file_name, content_type, file_size, position, created_at, expires_at)
+       VALUES (NULL, 'uk-migration-1', 'attachments/a.pdf', '材料.pdf', 'application/pdf', 10, 0, 1, 2)`,
+    ).run();
+    await expect(env.DB.prepare(
+      `INSERT INTO assignment_attachments
+         (assignment_id, upload_key, object_key, file_name, content_type, file_size, position, created_at, expires_at)
+       VALUES (NULL, 'uk-migration-2', 'attachments/b.txt', 'x.txt', 'text/plain', 10, 0, 1, 2)`,
+    ).run()).rejects.toThrow();
+    // upload_key / object_key 唯一
+    await expect(env.DB.prepare(
+      `INSERT INTO assignment_attachments
+         (assignment_id, upload_key, object_key, file_name, content_type, file_size, position, created_at, expires_at)
+       VALUES (NULL, 'uk-migration-1', 'attachments/c.pdf', 'y.pdf', 'application/pdf', 10, 0, 1, 2)`,
+    ).run()).rejects.toThrow();
+    await env.DB.prepare("DELETE FROM assignment_attachments").run();
+  });
+
+  it("cascades attachment rows when the assignment is deleted", async () => {
+    await env.DB.prepare(
+      `INSERT INTO assignment_attachments
+         (assignment_id, upload_key, object_key, file_name, content_type, file_size, position, created_at, expires_at)
+       VALUES (9001, 'uk-migration-cascade', 'attachments/cascade.pdf', '材料.pdf', 'application/pdf', 10, 0, 1, 0)`,
+    ).run();
+    await env.DB.prepare("DELETE FROM assignments WHERE id = 9001").run();
+    const rows = await env.DB.prepare(
+      "SELECT id FROM assignment_attachments WHERE upload_key = 'uk-migration-cascade'",
+    ).all();
+    expect(rows.results).toHaveLength(0);
+  });
+});

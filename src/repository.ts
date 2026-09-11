@@ -922,6 +922,13 @@ interface AssignmentRow {
   version?: number | null;
 }
 
+export interface AssignmentAttachmentView {
+  id: number;
+  fileName: string;
+  contentType: string;
+  fileSize: number;
+}
+
 export interface AssignmentView {
   id: number;
   content: string;
@@ -932,6 +939,7 @@ export interface AssignmentView {
   archivedFromStatus: Exclude<AssignmentStatus, "archived"> | null;
   statusChangedAt: number;
   questions: AssignmentQuestionView[];
+  attachments: AssignmentAttachmentView[];
   total?: number;
   submitted?: number;
   missing?: number;
@@ -952,6 +960,7 @@ function assignmentView(
   questionsByAssignment = new Map<number, AssignmentQuestionView[]>(),
   answersBySubmission = new Map<number, SubmissionAnswerView[]>(),
   feedbackBySubmission = new Map<number, SubmissionFeedbackView>(),
+  attachmentsByAssignment = new Map<number, AssignmentAttachmentView[]>(),
 ): AssignmentView {
   const total = row.total;
   const submitted = row.submitted;
@@ -965,6 +974,7 @@ function assignmentView(
     archivedFromStatus: row.archived_from_status,
     statusChangedAt: row.status_changed_at === 0 ? row.updated_at : row.status_changed_at,
     questions: questionsByAssignment.get(row.id) ?? [],
+    attachments: attachmentsByAssignment.get(row.id) ?? [],
     ...(total === undefined ? {} : { total }),
     ...(submitted === undefined ? {} : { submitted, missing: total! - submitted }),
     ...(row.submission_id === undefined
@@ -1014,12 +1024,227 @@ async function loadAssignmentQuestions(
   return result;
 }
 
+export const MAX_ATTACHMENTS_PER_ASSIGNMENT = 9;
+export const MAX_ATTACHMENT_TOTAL_BYTES = 40 * 1024 * 1024;
+export const ATTACHMENT_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface AssignmentAttachmentRow {
+  id: number;
+  assignment_id: number | null;
+  upload_key: string;
+  object_key: string;
+  file_name: string;
+  content_type: string;
+  file_size: number;
+  position: number;
+}
+
+export interface AttachmentUploadView {
+  uploadKey: string;
+  objectKey: string;
+  fileName: string;
+  contentType: string;
+  fileSize: number;
+  claimed: boolean;
+}
+
+function attachmentUploadView(row: AssignmentAttachmentRow): AttachmentUploadView {
+  return {
+    uploadKey: row.upload_key,
+    objectKey: row.object_key,
+    fileName: row.file_name,
+    contentType: row.content_type,
+    fileSize: row.file_size,
+    claimed: row.assignment_id !== null,
+  };
+}
+
+export interface AttachmentDownloadView {
+  attachmentId: number;
+  assignmentId: number;
+  objectKey: string;
+  fileName: string;
+  contentType: string;
+  fileSize: number;
+}
+
+// 暂存附件：上传字节前先登记元数据（uploadKey 幂等，重试返回原对象键），
+// 发布后由 createAssignmentRecord 认领；24h 未认领的行由定时任务清扫。
+export async function stageAttachmentUpload(
+  db: HomeworkDatabase,
+  input: {
+    uploadKey: string;
+    objectKey: string;
+    fileName: string;
+    contentType: string;
+    fileSize: number;
+    now: number;
+    expiresAt: number;
+  },
+): Promise<AttachmentUploadView | "CLAIMED"> {
+  if (isCloudBaseDatabase(db)) {
+    const result = await db.call<AssignmentAttachmentRow | "CLAIMED">("stage_attachment", input);
+    return result === "CLAIMED" ? "CLAIMED" : attachmentUploadView(result);
+  }
+  await db.prepare(
+    `INSERT INTO assignment_attachments
+      (assignment_id, upload_key, object_key, file_name, content_type, file_size, position, created_at, expires_at)
+     VALUES (NULL, ?, ?, ?, ?, ?, 0, ?, ?)
+     ON CONFLICT (upload_key) DO NOTHING`,
+  ).bind(
+    input.uploadKey,
+    input.objectKey,
+    input.fileName,
+    input.contentType,
+    input.fileSize,
+    input.now,
+    input.expiresAt,
+  ).run();
+  const row = await db.prepare(
+    `SELECT id, assignment_id, upload_key, object_key, file_name, content_type, file_size, position
+       FROM assignment_attachments WHERE upload_key = ?`,
+  ).bind(input.uploadKey).first<AssignmentAttachmentRow>();
+  if (!row) throw new Error("ATTACHMENT_STAGE_FAILED");
+  if (row.assignment_id !== null) return "CLAIMED";
+  // 幂等重试：返回已登记的对象键，调用方直接复用（覆盖写同 key 字节即可）。
+  return attachmentUploadView(row);
+}
+
+export async function discardAttachmentUpload(
+  db: HomeworkDatabase,
+  uploadKey: string,
+): Promise<string | null> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<string | null>("discard_attachment", { uploadKey });
+  }
+  const deleted = await db.prepare(
+    `DELETE FROM assignment_attachments
+      WHERE upload_key = ? AND assignment_id IS NULL
+      RETURNING object_key`,
+  ).bind(uploadKey).first<{ object_key: string }>();
+  return deleted ? deleted.object_key : null;
+}
+
+export async function sweepExpiredAttachments(
+  db: HomeworkDatabase,
+  now: number,
+): Promise<string[]> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<string[]>("sweep_expired_attachments", { now });
+  }
+  const deleted = await db.prepare(
+    `DELETE FROM assignment_attachments
+      WHERE assignment_id IS NULL AND expires_at <= ?
+      RETURNING object_key`,
+  ).bind(now).all<{ object_key: string }>();
+  return deleted.results.map((row) => row.object_key);
+}
+
+async function loadAssignmentAttachments(
+  db: D1Database,
+  assignmentIds: number[],
+): Promise<Map<number, AssignmentAttachmentView[]>> {
+  const uniqueIds = [...new Set(assignmentIds)];
+  const result = new Map<number, AssignmentAttachmentView[]>();
+  if (uniqueIds.length === 0) return result;
+  const placeholders = uniqueIds.map(() => "?").join(",");
+  const rows = await db.prepare(
+    `SELECT id, assignment_id, file_name, content_type, file_size
+       FROM assignment_attachments
+      WHERE assignment_id IN (${placeholders})
+      ORDER BY assignment_id, position`,
+  ).bind(...uniqueIds).all<AssignmentAttachmentRow>();
+  for (const row of rows.results) {
+    const attachment = {
+      id: row.id,
+      fileName: row.file_name,
+      contentType: row.content_type,
+      fileSize: row.file_size,
+    };
+    const current = result.get(row.assignment_id!) ?? [];
+    current.push(attachment);
+    result.set(row.assignment_id!, current);
+  }
+  return result;
+}
+
+// 附件下载/链接授权：管理员始终允许；学生必须是该作业 targets 成员。
+// 未认领的暂存附件仅管理员可读（教师自查刚传的文件）。
+export async function loadAttachmentForSession(
+  db: HomeworkDatabase,
+  attachmentId: number,
+  session: { role: string; studentId: number | null },
+): Promise<AttachmentDownloadView | "NOT_FOUND" | "FORBIDDEN"> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<AttachmentDownloadView | "NOT_FOUND" | "FORBIDDEN">("attachment_for_session", {
+      attachmentId,
+      studentId: session.studentId,
+      isAdmin: session.role === "admin",
+    });
+  }
+  const row = await db.prepare(
+    `SELECT id, assignment_id, object_key, file_name, content_type, file_size
+       FROM assignment_attachments WHERE id = ?`,
+  ).bind(attachmentId).first<AssignmentAttachmentRow>();
+  if (!row) return "NOT_FOUND";
+  if (session.role !== "admin") {
+    if (row.assignment_id === null || session.studentId === null) return "FORBIDDEN";
+    const targeted = await db.prepare(
+      "SELECT 1 AS ok FROM assignment_targets WHERE assignment_id = ? AND student_id = ?",
+    ).bind(row.assignment_id, session.studentId).first<{ ok: number }>();
+    if (!targeted) return "FORBIDDEN";
+  }
+  return {
+    attachmentId: row.id,
+    assignmentId: row.assignment_id ?? 0,
+    objectKey: row.object_key,
+    fileName: row.file_name,
+    contentType: row.content_type,
+    fileSize: row.file_size,
+  };
+}
+
+// 链接端点专用：带对象键（服务端内部使用，不下发给客户端）。
+export async function listAssignmentAttachmentsForSession(
+  db: HomeworkDatabase,
+  assignmentId: number,
+  session: { role: string; studentId: number | null },
+): Promise<AttachmentDownloadView[] | "FORBIDDEN"> {
+  if (isCloudBaseDatabase(db)) {
+    return db.call<AttachmentDownloadView[] | "FORBIDDEN">("assignment_attachment_list", {
+      assignmentId,
+      studentId: session.studentId,
+      isAdmin: session.role === "admin",
+    });
+  }
+  if (session.role !== "admin") {
+    if (session.studentId === null) return "FORBIDDEN";
+    const targeted = await db.prepare(
+      "SELECT 1 AS ok FROM assignment_targets WHERE assignment_id = ? AND student_id = ?",
+    ).bind(assignmentId, session.studentId).first<{ ok: number }>();
+    if (!targeted) return "FORBIDDEN";
+  }
+  const rows = await db.prepare(
+    `SELECT id, assignment_id, object_key, file_name, content_type, file_size
+       FROM assignment_attachments WHERE assignment_id = ? ORDER BY position`,
+  ).bind(assignmentId).all<AssignmentAttachmentRow>();
+  return rows.results.map((row) => ({
+    attachmentId: row.id,
+    assignmentId: row.assignment_id!,
+    objectKey: row.object_key,
+    fileName: row.file_name,
+    contentType: row.content_type,
+    fileSize: row.file_size,
+  }));
+}
+
 export async function createAssignmentRecord(
   db: HomeworkDatabase,
   content: string,
   dueAt: number,
   studentIds: number[],
   questions: QuestionInput[] = [],
+  attachmentUploadKeys: string[] = [],
 ): Promise<AssignmentView> {
   if (isCloudBaseDatabase(db)) {
     return db.call<AssignmentView>("create_assignment", {
@@ -1027,6 +1252,7 @@ export async function createAssignmentRecord(
       dueAt,
       studentIds,
       questions,
+      attachmentUploadKeys,
       now: Date.now(),
     });
   }
@@ -1069,13 +1295,36 @@ export async function createAssignmentRecord(
         question.required ? 1 : 0,
         question.maxChars,
       )),
+      // 认领暂存附件：只认未认领且未过期的行，position 按客户端给出的顺序。
+      ...attachmentUploadKeys.map((uploadKey, position) => db.prepare(
+        `UPDATE assignment_attachments
+            SET assignment_id = ?, position = ?, expires_at = 0
+          WHERE upload_key = ? AND assignment_id IS NULL AND expires_at > ?`,
+      ).bind(inserted.id, position, uploadKey, now)),
     ]);
   } catch (error) {
     await db.prepare("DELETE FROM assignments WHERE id = ?").bind(inserted.id).run();
     throw error;
   }
+  if (attachmentUploadKeys.length > 0) {
+    const claimed = await db.prepare(
+      `SELECT count(*) AS count, COALESCE(sum(file_size), 0) AS bytes
+         FROM assignment_attachments WHERE assignment_id = ?`,
+    ).bind(inserted.id).first<{ count: number; bytes: number }>();
+    const valid = claimed && claimed.count === attachmentUploadKeys.length;
+    const withinBudget = valid && claimed.bytes <= MAX_ATTACHMENT_TOTAL_BYTES;
+    if (!valid || !withinBudget) {
+      // 回滚认领（保留暂存行供教师重试发布），再删除作业。
+      await db.prepare(
+        "UPDATE assignment_attachments SET assignment_id = NULL, position = 0 WHERE assignment_id = ?",
+      ).bind(inserted.id).run();
+      await db.prepare("DELETE FROM assignments WHERE id = ?").bind(inserted.id).run();
+      throw new Error(valid ? "ATTACHMENTS_TOO_LARGE" : "INVALID_ATTACHMENTS");
+    }
+  }
   const questionMap = await loadAssignmentQuestions(db, [inserted.id]);
-  return assignmentView(inserted, undefined, questionMap);
+  const attachmentMap = await loadAssignmentAttachments(db, [inserted.id]);
+  return assignmentView(inserted, undefined, questionMap, undefined, undefined, attachmentMap);
 }
 
 export async function listAdminAssignments(
@@ -1101,7 +1350,10 @@ export async function listAdminAssignments(
       ORDER BY a.created_at DESC, a.id DESC`,
   ).all<AssignmentRow>();
   const questions = await loadAssignmentQuestions(db, result.results.map((row) => row.id));
-  return result.results.map((row) => assignmentView(row, undefined, questions));
+  const attachments = await loadAssignmentAttachments(db, result.results.map((row) => row.id));
+  return result.results.map((row) => (
+    assignmentView(row, undefined, questions, undefined, undefined, attachments)
+  ));
 }
 
 export async function listStudentAssignments(
@@ -1139,7 +1391,10 @@ export async function listStudentAssignments(
       ? []
       : [{ id: row.submission_id, version: row.version! }]),
   );
-  return result.results.map((row) => assignmentView(row, images, questions, answers, feedback));
+  const attachments = await loadAssignmentAttachments(db, result.results.map((row) => row.id));
+  return result.results.map((row) => (
+    assignmentView(row, images, questions, answers, feedback, attachments)
+  ));
 }
 
 interface StatusRow {
@@ -1224,8 +1479,9 @@ export async function assignmentStatus(db: HomeworkDatabase, assignmentId: numbe
         }),
   }));
   const submitted = students.filter((student) => student.status === "submitted").length;
+  const attachments = await loadAssignmentAttachments(db, [assignmentId]);
   return {
-    assignment: assignmentView(assignment, undefined, questions),
+    assignment: assignmentView(assignment, undefined, questions, undefined, undefined, attachments),
     summary: { total: students.length, submitted, missing: students.length - submitted },
     students,
   };
@@ -1286,7 +1542,8 @@ export async function updateAssignmentRecord(
     return existing ? "INVALID_STATE" : "NOT_FOUND";
   }
   const questions = await loadAssignmentQuestions(db, [assignmentId]);
-  return assignmentView(updated, undefined, questions);
+  const attachments = await loadAssignmentAttachments(db, [assignmentId]);
+  return assignmentView(updated, undefined, questions, undefined, undefined, attachments);
 }
 
 export async function transitionAssignment(
@@ -1340,7 +1597,8 @@ export async function transitionAssignment(
     .first<AssignmentRow>();
   if (!updated) return "INVALID_STATE";
   const questions = await loadAssignmentQuestions(db, [assignmentId]);
-  return assignmentView(updated, undefined, questions);
+  const attachments = await loadAssignmentAttachments(db, [assignmentId]);
+  return assignmentView(updated, undefined, questions, undefined, undefined, attachments);
 }
 
 export type DeleteArchivedAssignmentResult = "NOT_FOUND" | "INVALID_STATE" | "DELETED";
@@ -1356,7 +1614,7 @@ export async function deleteArchivedAssignment(
     });
   }
   const now = Date.now();
-  const [, , , deleted] = await db.batch([
+  const [, , , , deleted] = await db.batch([
     db.prepare(
       `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
        SELECT i.object_key, ?
@@ -1380,6 +1638,13 @@ export async function deleteArchivedAssignment(
        SELECT s.object_key, ?
          FROM submissions s
          JOIN assignments a ON a.id = s.assignment_id
+        WHERE a.id = ? AND a.status = 'archived'`,
+    ).bind(now, assignmentId),
+    db.prepare(
+      `INSERT OR IGNORE INTO image_deletion_queue (object_key, queued_at)
+       SELECT att.object_key, ?
+         FROM assignment_attachments att
+         JOIN assignments a ON a.id = att.assignment_id
         WHERE a.id = ? AND a.status = 'archived'`,
     ).bind(now, assignmentId),
     // This predicate is deliberately repeated on DELETE to close the
@@ -1408,6 +1673,7 @@ export interface MonthlyCleanupPreview {
   submissions: number;
   originals: number;
   thumbnails: number;
+  attachments: number;
   bytes: number;
 }
 
@@ -1417,6 +1683,7 @@ interface MonthlyCleanupRow {
   submissions: number;
   originals: number;
   thumbnails: number;
+  attachments: number;
   bytes: number;
 }
 
@@ -1433,17 +1700,23 @@ const monthlyCleanupMetricsSql = `
     (SELECT count(*) FROM submission_images i
       JOIN submissions s ON s.id = i.submission_id JOIN assignments a ON a.id = s.assignment_id
       WHERE a.due_at >= ? AND a.due_at < ? AND i.thumbnail_key IS NOT NULL) AS thumbnails,
+    (SELECT count(*) FROM assignment_attachments att
+      JOIN assignments a ON a.id = att.assignment_id
+      WHERE a.due_at >= ? AND a.due_at < ?) AS attachments,
     (SELECT COALESCE(sum(i.file_size + COALESCE(i.thumbnail_size, 0)), 0) FROM submission_images i
       JOIN submissions s ON s.id = i.submission_id JOIN assignments a ON a.id = s.assignment_id
+      WHERE a.due_at >= ? AND a.due_at < ?)
+    + (SELECT COALESCE(sum(att.file_size), 0) FROM assignment_attachments att
+      JOIN assignments a ON a.id = att.assignment_id
       WHERE a.due_at >= ? AND a.due_at < ?) AS bytes`;
 
 function monthlyCleanupMetricBindings(bounds: MonthBounds): number[] {
-  return Array.from({ length: 6 }, () => [bounds.start, bounds.end]).flat();
+  return Array.from({ length: 8 }, () => [bounds.start, bounds.end]).flat();
 }
 
 function monthlyCleanupGuard(expected: MonthlyCleanupPreview): { sql: string; values: number[] } {
   const fields: Array<keyof MonthlyCleanupRow> = [
-    "assignments", "targets", "submissions", "originals", "thumbnails", "bytes",
+    "assignments", "targets", "submissions", "originals", "thumbnails", "attachments", "bytes",
   ];
   return {
     sql: fields.map((field) => `(summary.${field} = ?)`).join(" AND "),
@@ -1506,10 +1779,15 @@ export async function deleteMonthlyAssignments(
          SELECT s.object_key
          FROM submissions s JOIN assignments a ON a.id = s.assignment_id
          WHERE a.due_at >= ? AND a.due_at < ?
+         UNION
+         SELECT att.object_key
+         FROM assignment_attachments att JOIN assignments a ON a.id = att.assignment_id
+         WHERE a.due_at >= ? AND a.due_at < ?
        ) keys
        WHERE ${guardedSummary}`,
     ).bind(
       now,
+      bounds.start, bounds.end,
       bounds.start, bounds.end,
       bounds.start, bounds.end,
       bounds.start, bounds.end,

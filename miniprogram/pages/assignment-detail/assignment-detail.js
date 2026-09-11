@@ -1,6 +1,7 @@
 const { formatBeijingTime } = require("../../utils/assignments");
 const { answerLength, validateAnswers } = require("../../utils/forms");
 const { addImages, removeImage, uploadDraftImage, mapWithConcurrency, MAX_IMAGES } = require("../../utils/images");
+const { formatBytes } = require("../../utils/admin-format");
 
 function randomKey(prefix) {
   let value = "";
@@ -27,6 +28,8 @@ Page({
     feedbackStale: false,
     imageComment: "",
     overallComment: "",
+    attachments: [],
+    openingAttachment: false,
     draftId: "",
     completionKey: "",
     loading: true,
@@ -86,10 +89,68 @@ Page({
         overallComment: (feedback && feedback.overallComment) || "",
       });
       if (assignment.submission) await this.loadSubmittedThumbnails(assignment.submission.id);
+      this.loadAttachmentLinks(displayAssignment);
     } catch (error) {
       this.setData({ error: error.message });
     } finally {
       this.setData({ loading: false });
+    }
+  },
+  // 附件元数据随作业列表下发；下载链接按需单独拉取（懒加载，省签名开销）。
+  async loadAttachmentLinks(assignment) {
+    const meta = (assignment && assignment.attachments) || [];
+    if (!meta.length) return;
+    const decorate = (linksById) => meta.map((item) => ({
+      attachmentId: item.id,
+      fileName: item.fileName,
+      isPdf: item.contentType === "application/pdf",
+      sizeText: formatBytes(item.fileSize),
+      url: (linksById.get(item.id) || {}).url || "",
+    }));
+    try {
+      const result = await getApp().globalData.api.request({
+        path: `/api/assignments/${assignment.id}/attachment-links`,
+      });
+      const linksById = new Map((result.attachments || []).map((item) => [item.attachmentId, item]));
+      this.setData({ attachments: decorate(linksById) });
+    } catch (_) {
+      this.setData({ attachments: decorate(new Map()) });
+    }
+  },
+  async openAttachment(event) {
+    if (this.data.openingAttachment) return;
+    const attachment = this.data.attachments[Number(event.currentTarget.dataset.index)];
+    if (!attachment) return;
+    if (!attachment.url) {
+      wx.showToast({ icon: "none", title: "附件链接失效，请重新进入" });
+      return;
+    }
+    const { api } = getApp().globalData;
+    this.setData({ openingAttachment: true });
+    try {
+      const cacheKey = `attachment-${attachment.attachmentId}`;
+      if (attachment.isPdf) {
+        // PDF：下载落地后用系统文档查看器打开，菜单里可保存/转发。
+        const filePath = await api.downloadFile({
+          path: attachment.url,
+          cacheKey,
+          fileName: attachment.fileName,
+        });
+        await new Promise((resolve, reject) => {
+          wx.openDocument({
+            filePath, fileType: "pdf", showMenu: true, success: resolve, fail: reject,
+          });
+        });
+      } else {
+        const filePath = await api.downloadImage({ path: attachment.url, cacheKey });
+        await new Promise((resolve, reject) => {
+          wx.previewImage({ urls: [filePath], success: resolve, fail: reject });
+        });
+      }
+    } catch (_) {
+      wx.showToast({ icon: "none", title: "附件打开失败，请重试" });
+    } finally {
+      this.setData({ openingAttachment: false });
     }
   },
   async loadSubmittedThumbnails(submissionId) {

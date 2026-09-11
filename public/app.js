@@ -103,6 +103,68 @@ async function api(path, options = {}) {
   return body;
 }
 
+const MAX_ATTACHMENTS = 9;
+const MAX_ATTACHMENT_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_ATTACHMENT_PDF_BYTES = 10 * 1024 * 1024;
+const ATTACHMENT_TYPES = new Set([
+  "image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf",
+]);
+
+// 布置作业时的附件暂存：选中即上传，发布时随 uploadKey 认领。
+const composeAttachments = [];
+
+function composeUploadKey() {
+  return `attachment_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function renderComposeAttachments() {
+  const list = $("#attachment-list");
+  if (!list) return;
+  list.innerHTML = composeAttachments.map((item) => `
+    <li class="attachment-row" data-key="${item.key}">
+      <span class="attachment-icon" aria-hidden="true">${item.file.type === "application/pdf" ? "📄" : "🖼"}</span>
+      <span class="attachment-info">
+        <span class="attachment-name">${escapeHtml(item.file.name)}</span>
+        <small class="attachment-meta">${formatBytes(item.file.size)} · ${item.statusText}</small>
+      </span>
+      <button class="text-button danger" type="button" data-remove-attachment="${item.key}">删除</button>
+    </li>
+  `).join("");
+  $$("[data-remove-attachment]", list).forEach((button) => {
+    button.addEventListener("click", () => removeComposeAttachment(button.dataset.removeAttachment));
+  });
+}
+
+async function uploadComposeAttachment(item) {
+  const form = new FormData();
+  form.append("uploadKey", item.uploadKey);
+  form.append("file", item.file);
+  try {
+    await api("/api/admin/attachment-uploads", { method: "POST", body: form });
+    item.status = "done";
+    item.statusText = "已上传";
+  } catch (error) {
+    item.status = "error";
+    item.statusText = error.message || "上传失败";
+  }
+  // 教师可能已删除该行
+  if (composeAttachments.includes(item)) renderComposeAttachments();
+}
+
+async function removeComposeAttachment(key) {
+  const index = composeAttachments.findIndex((item) => item.key === key);
+  if (index < 0) return;
+  const [item] = composeAttachments.splice(index, 1);
+  renderComposeAttachments();
+  if (item.status === "done") {
+    try {
+      await api(`/api/admin/attachment-uploads/${encodeURIComponent(item.uploadKey)}`, { method: "DELETE" });
+    } catch {
+      // 删除失败由 24h 暂存清扫兜底，不阻断教师操作。
+    }
+  }
+}
+
 function toast(message, isError = false) {
   const element = $("#toast");
   element.textContent = message;
@@ -597,6 +659,7 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
           ${assignmentBadge(assignment)}
           ${assignment.submission ? `<span>第 ${assignment.submission.version} 次提交 · ${formatDate(assignment.submission.submittedAt)}</span>` : ""}
         </div>
+        ${renderAttachmentList(assignment)}
         ${renderSubmittedPanel(assignment)}
         <form class="upload-zone submission-form" data-id="${assignment.id}" data-has-submission="${Boolean(assignment.submission)}">
           <div class="form-panel upload-panel">
@@ -623,6 +686,32 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
     form.addEventListener("submit", submitHomework);
   });
   loadVisibleGalleryThumbnails(container);
+}
+
+function renderAttachmentList(assignment) {
+  const attachments = assignment.attachments || [];
+  if (!attachments.length) return "";
+  const rows = attachments.map((attachment) => {
+    const isPdf = attachment.contentType === "application/pdf";
+    const url = `/api/attachments/${attachment.id}`;
+    // 同源 cookie 鉴权，直接链接即可：图片新窗口查看，PDF 下载保存。
+    const attrs = isPdf ? `download="${escapeHtml(attachment.fileName)}"` : 'target="_blank" rel="noopener"';
+    return `
+      <li class="attachment-row">
+        <span class="attachment-icon" aria-hidden="true">${isPdf ? "📄" : "🖼"}</span>
+        <a class="attachment-info attachment-link" href="${url}" ${attrs}>
+          <span class="attachment-name">${escapeHtml(attachment.fileName)}</span>
+          <small class="attachment-meta">${formatBytes(attachment.fileSize)} · ${isPdf ? "点击下载保存" : "点击查看"}</small>
+        </a>
+      </li>
+    `;
+  }).join("");
+  return `
+    <div class="attachment-panel">
+      <div class="label-row minor-label"><label>作业附件</label><strong>${attachments.length} 个</strong></div>
+      <ul class="attachment-list">${rows}</ul>
+    </div>
+  `;
 }
 
 function renderSubmittedPanel(assignment) {
@@ -988,6 +1077,41 @@ function renderStatusAnswers(assignment, student) {
   </form>`;
 }
 
+// 批阅弹窗的统计筛选（对齐小程序端：点「全部/已交/未交」过滤学生列表）。
+const statusFilterState = { assignmentId: 0, filter: "all", result: null };
+
+function statusStudentsHtml(result, filter) {
+  const students = result.students.filter((student) => (
+    filter === "all" || (filter === "submitted") === (student.status !== "missing")
+  ));
+  if (students.length === 0) return '<div class="empty-note">这个分组暂时没有学生。</div>';
+  return `
+    <div class="status-students">
+      ${students.map((student) => `
+        <div class="status-row">
+          <div class="status-copy"><strong>${escapeHtml(student.name)}</strong><small>${escapeHtml(student.className || "发布时未分班")}</small><div>${student.status === "missing" ? '<span class="badge danger">未提交</span>' : `<span class="badge ${student.submission.isLate ? "danger" : "success"}">${student.submission.isLate ? "迟交" : "按时提交"}</span> <small>${formatDate(student.submission.submittedAt)} · 第 ${student.submission.version} 次</small>`}</div>${student.submission ? `${renderStatusGallery(student)}${renderStatusAnswers(result.assignment, student)}` : ""}</div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function bindStatusStudentInteractions() {
+  const content = $("#dialog-content");
+  $$(".feedback-form", content).forEach((form) => form.addEventListener("submit", saveTeacherFeedback));
+  loadVisibleGalleryThumbnails(content);
+}
+
+function applyStatusFilter(filter) {
+  statusFilterState.filter = filter;
+  $$("#dialog-content [data-status-filter]").forEach((button) => {
+    button.classList.toggle("on", button.dataset.statusFilter === filter);
+  });
+  const wrap = $("#status-students-wrap");
+  wrap.innerHTML = statusStudentsHtml(statusFilterState.result, filter);
+  bindStatusStudentInteractions();
+}
+
 async function openStatus(id) {
   const assignment = currentAdminAssignment(id);
   if (!assignment) return toast("这项任务已不在当前列表中，请刷新后重试", true);
@@ -995,28 +1119,29 @@ async function openStatus(id) {
   const ticket = adminScopeController.current();
   const dialog = $("#status-dialog");
   dialog.dataset.assignmentId = String(assignment.id);
+  if (statusFilterState.assignmentId !== assignment.id) {
+    statusFilterState.assignmentId = assignment.id;
+    statusFilterState.filter = "all";
+  }
   $("#dialog-content").innerHTML = '<div class="empty-note">正在核对提交情况…</div>';
   if (!dialog.open) dialog.showModal();
   try {
     const result = await api(`/api/admin/assignments/${assignment.id}/status`);
     if (!isAdminScopeResponseCurrent(authEpoch, ticket) || !dialog.open) return;
+    statusFilterState.result = result;
     $("#dialog-title").textContent = result.assignment.content;
     $("#dialog-content").innerHTML = `
       <div class="dialog-summary">
-        <div class="dialog-stat"><span>全部</span><strong>${result.summary.total}</strong></div>
-        <div class="dialog-stat"><span>已交</span><strong>${result.summary.submitted}</strong></div>
-        <div class="dialog-stat"><span>未交</span><strong>${result.summary.missing}</strong></div>
+        <button class="dialog-stat" type="button" data-status-filter="all"><span>全部</span><strong>${result.summary.total}</strong></button>
+        <button class="dialog-stat" type="button" data-status-filter="submitted"><span>已交</span><strong>${result.summary.submitted}</strong></button>
+        <button class="dialog-stat" type="button" data-status-filter="missing"><span>未交</span><strong>${result.summary.missing}</strong></button>
       </div>
-      <div class="status-students">
-        ${result.students.map((student) => `
-          <div class="status-row">
-            <div class="status-copy"><strong>${escapeHtml(student.name)}</strong><small>${escapeHtml(student.className || "发布时未分班")}</small><div>${student.status === "missing" ? '<span class="badge danger">未提交</span>' : `<span class="badge ${student.submission.isLate ? "danger" : "success"}">${student.submission.isLate ? "迟交" : "按时提交"}</span> <small>${formatDate(student.submission.submittedAt)} · 第 ${student.submission.version} 次</small>`}</div>${student.submission ? `${renderStatusGallery(student)}${renderStatusAnswers(result.assignment, student)}` : ""}</div>
-          </div>
-        `).join("")}
-      </div>
+      <div id="status-students-wrap"></div>
     `;
-    $$(".feedback-form", $("#dialog-content")).forEach((form) => form.addEventListener("submit", saveTeacherFeedback));
-    loadVisibleGalleryThumbnails($("#dialog-content"));
+    $$("#dialog-content [data-status-filter]").forEach((button) => {
+      button.addEventListener("click", () => applyStatusFilter(button.dataset.statusFilter));
+    });
+    applyStatusFilter(statusFilterState.filter);
   } catch (error) {
     if (isAdminScopeResponseCurrent(authEpoch, ticket) && dialog.open) {
       $("#dialog-content").innerHTML = `<div class="empty-note">${escapeHtml(error.message)}</div>`;
@@ -1295,7 +1420,7 @@ function renderCleanupPreview(preview) {
   $("#cleanup-result").innerHTML = `
     <strong>${escapeHtml(preview.month)} 清理预览</strong>
     <span>${preview.assignments} 项作业 · ${preview.targets} 人次 · ${preview.submissions} 次提交</span>
-    <span>${preview.originals} 张原图 + ${preview.thumbnails} 张缩略图 · ${formatBytes(preview.bytes)}</span>
+    <span>${preview.originals} 张原图 + ${preview.thumbnails} 张缩略图 · ${preview.attachments} 个附件 · ${formatBytes(preview.bytes)}</span>
   `;
   const confirmation = cleanupConfirmationState(preview, "");
   $("#cleanup-confirm").disabled = false;
@@ -1519,6 +1644,12 @@ $("#assignment-form").addEventListener("submit", async (event) => {
     const student = state.students.find((item) => Number(item.id) === Number(studentId));
     return !student?.classId || !selectedClassSet.has(Number(student.classId));
   });
+  if (composeAttachments.some((item) => item.status === "uploading")) {
+    return toast("附件还在上传中，请稍候", true);
+  }
+  if (composeAttachments.some((item) => item.status === "error")) {
+    return toast("有附件上传失败，请删除后重试", true);
+  }
   await executeAdminBusinessMutation({
     button,
     mutate: () => api("/api/admin/assignments", {
@@ -1531,6 +1662,7 @@ $("#assignment-form").addEventListener("submit", async (event) => {
         includeStudentIds,
         excludeStudentIds,
         questions,
+        attachmentUploadKeys: composeAttachments.map((item) => item.uploadKey),
       }),
     }),
     onMutationSuccess: () => {
@@ -1538,9 +1670,40 @@ $("#assignment-form").addEventListener("submit", async (event) => {
       $$("input[name=studentIds]:checked").forEach((input) => { input.checked = false; });
       $$("input[name=classIds]:checked").forEach((input) => { input.checked = false; });
       $("#question-builder").replaceChildren();
+      composeAttachments.length = 0;
+      renderComposeAttachments();
+      $("#attachment-input").value = "";
     },
     successMessage: "作业已发布",
   });
+});
+
+$("#attachment-input").addEventListener("change", (event) => {
+  const files = [...(event.currentTarget.files || [])];
+  event.currentTarget.value = "";
+  const remaining = MAX_ATTACHMENTS - composeAttachments.length;
+  if (files.length > remaining) toast(`附件最多 ${MAX_ATTACHMENTS} 个`, true);
+  for (const file of files.slice(0, Math.max(remaining, 0))) {
+    if (!ATTACHMENT_TYPES.has(file.type)) {
+      toast("仅支持 JPG、PNG、WebP、GIF 图片或 PDF 文件", true);
+      continue;
+    }
+    const limit = file.type === "application/pdf" ? MAX_ATTACHMENT_PDF_BYTES : MAX_ATTACHMENT_IMAGE_BYTES;
+    if (file.size > limit) {
+      toast(file.type === "application/pdf" ? "PDF 不能超过 10 MiB" : "图片不能超过 8 MiB", true);
+      continue;
+    }
+    const item = {
+      key: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      uploadKey: composeUploadKey(),
+      file,
+      status: "uploading",
+      statusText: "上传中…",
+    };
+    composeAttachments.push(item);
+    uploadComposeAttachment(item);
+  }
+  renderComposeAttachments();
 });
 
 $("#toggle-all-students").addEventListener("click", () => {
@@ -1590,7 +1753,7 @@ $("#cleanup-delete").addEventListener("click", async () => {
       body: JSON.stringify({ month: preview.month, confirm: confirmation.requiredText, expected: preview }),
     });
     toast(`已清理 ${result.deleted.assignments} 项作业`);
-    renderCleanupPreview({ ...result.deleted, assignments: 0, targets: 0, submissions: 0, originals: 0, thumbnails: 0, bytes: 0 });
+    renderCleanupPreview({ ...result.deleted, assignments: 0, targets: 0, submissions: 0, originals: 0, thumbnails: 0, attachments: 0, bytes: 0 });
     await reloadAdminAfterMutation(authGeneration.current());
   } catch (error) {
     toast(error.error?.message || error.message || "清理失败", true);

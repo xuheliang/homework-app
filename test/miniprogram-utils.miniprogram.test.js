@@ -112,6 +112,36 @@ describe("mini program session and request utilities", () => {
     expect(accessSync).toHaveBeenCalledWith(first);
   });
 
+  it("downloads attachments with the filename extension and caches them", async () => {
+    const runtime = fakeWx({ homework_session_token: "t".repeat(43) });
+    const writeFile = vi.fn(({ success }) => success());
+    const accessSync = vi.fn();
+    runtime.getFileSystemManager = vi.fn(() => ({ writeFile, accessSync }));
+    runtime.request.mockImplementation(({ success }) => success({
+      statusCode: 200,
+      data: new Uint8Array([1, 2]).buffer,
+      header: { "content-type": "application/pdf" },
+    }));
+    const session = createSessionStore(runtime);
+    const client = createApiClient({ wx: runtime, baseUrl: "https://api.example.com", session });
+
+    const first = await client.downloadFile({
+      path: "/api/attachments/72",
+      cacheKey: "attachment-72",
+      fileName: "材料.pdf",
+    });
+    const second = await client.downloadFile({
+      path: "/api/attachments/72",
+      cacheKey: "attachment-72",
+      fileName: "材料.pdf",
+    });
+
+    expect(first).toBe("wxfile://usr/attachment-72.pdf");
+    expect(second).toBe(first);
+    expect(runtime.request).toHaveBeenCalledTimes(1);
+    expect(accessSync).toHaveBeenCalledWith(first);
+  });
+
   it("re-downloads when the cached file was purged from disk", async () => {
     const runtime = fakeWx({ homework_session_token: "t".repeat(43) });
     const writeFile = vi.fn(({ success }) => success());

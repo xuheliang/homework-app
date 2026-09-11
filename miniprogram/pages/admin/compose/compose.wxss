@@ -38,3 +38,10 @@
 .submit-bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 22rpx; padding: 20rpx 28rpx; background: rgba(255, 255, 255, .96); border-top: 1rpx solid #dceef3; }
 .target-count { font-size: 24rpx; }
 .submit-button { flex: 1; margin: 0; }
+
+.attachment-actions { display: flex; gap: 26rpx; }
+.attachment-row { display: flex; align-items: center; gap: 18rpx; margin-top: 18rpx; padding: 18rpx 20rpx; border: 1rpx solid #e2eff4; border-radius: 18rpx; background: #fbfeff; }
+.attachment-icon { font-size: 36rpx; }
+.attachment-info { flex: 1; min-width: 0; }
+.attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 27rpx; font-weight: 650; }
+.attachment-meta { margin-top: 4rpx; font-size: 22rpx; }

@@ -79,3 +79,29 @@ describe("submission form handling", () => {
     expect(appSource).toContain("submission?.images");
   });
 });
+
+describe("assignment attachments on the web", () => {
+  it("wires the compose form attachment input and uploads before publish", () => {
+    expect(indexSource).toContain('id="attachment-input"');
+    expect(indexSource).toContain('accept="image/jpeg,image/png,image/webp,image/gif,application/pdf"');
+    expect(appSource).toContain('$("#attachment-input").addEventListener("change"');
+    expect(appSource).toContain('api("/api/admin/attachment-uploads"');
+    expect(appSource).toContain("attachmentUploadKeys: composeAttachments.map((item) => item.uploadKey)");
+    expect(appSource).toContain("附件还在上传中，请稍候");
+  });
+
+  it("renders student attachment links: images open inline, PDFs download", () => {
+    const render = appSource.match(/function renderAttachmentList\([\s\S]*?\n\}/)?.[0];
+    expect(render).toBeDefined();
+    expect(render).toContain("/api/attachments/${attachment.id}");
+    expect(render).toContain('target="_blank" rel="noopener"');
+    expect(render).toContain('download="${escapeHtml(attachment.fileName)}"');
+  });
+
+  it("filters the review dialog students by tappable stat buttons", () => {
+    expect(appSource).toContain('data-status-filter="submitted"');
+    expect(appSource).toContain('data-status-filter="missing"');
+    expect(appSource).toContain("function applyStatusFilter(filter)");
+    expect(appSource).toContain('(filter === "submitted") === (student.status !== "missing")');
+  });
+});

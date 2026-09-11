@@ -569,11 +569,105 @@ describe("admin assignment pages", () => {
         content: "完成练习册",
         dueAt: "2026-09-11T12:00:00.000Z",
         questions: [{ prompt: "怎么想的？", required: true, maxChars: 200 }],
+        attachmentUploadKeys: [],
         classIds: [1],
         includeStudentIds: [12],
         excludeStudentIds: [11],
       },
     }));
+  });
+
+  it("uploads attachments on pick and publishes with their upload keys", async () => {
+    const api = classRouterApi({
+      "/api/admin/assignments": vi.fn(async () => ({ assignment: { id: 99 } })),
+    });
+    const readFile = vi.fn(({ success }) => success({ data: new Uint8Array([1, 2, 3]).buffer }));
+    const binaryRequest = vi.fn(({ success }) => success({ statusCode: 201, data: { attachment: {} } }));
+    const chooseMedia = vi.fn(({ success }) => success({
+      tempFiles: [{ tempFilePath: "wxfile://tmp/photo.jpg", size: 1000, fileType: "image" }],
+    }));
+    const chooseMessageFile = vi.fn(({ success }) => success({
+      tempFiles: [{ name: "阅读材料.pdf", path: "wxfile://tmp/a.pdf", size: 2000 }],
+    }));
+    const page = registerPage("admin/compose/compose.js", {
+      globalData: { api, session: adminSession(), apiBaseUrl: "https://api.example.com" },
+    }, {
+      chooseMedia,
+      chooseMessageFile,
+      getFileSystemManager: () => ({ readFile }),
+      request: binaryRequest,
+    });
+    await page.load();
+
+    page.chooseAttachmentImage();
+    page.chooseAttachmentPdf();
+    expect(page.data.attachments.map((item) => item.status)).toEqual(["uploading", "uploading"]);
+    await vi.waitFor(() => {
+      expect(page.data.attachments.map((item) => item.status)).toEqual(["done", "done"]);
+    });
+    expect(binaryRequest).toHaveBeenCalledTimes(2);
+    expect(binaryRequest.mock.calls[0][0].url)
+      .toBe("https://api.example.com/api/admin/attachment-uploads");
+    expect(page.data.attachments[1]).toEqual(expect.objectContaining({
+      name: "阅读材料.pdf", kind: "pdf", statusText: "已上传",
+    }));
+
+    page.setData({ content: "看图做题", dueDate: "2026-09-11", dueTime: "20:00" });
+    page.toggleStudent({ currentTarget: { dataset: { id: 12 } } });
+    await page.submit();
+
+    const publishCall = api.request.mock.calls
+      .find(([options]) => options.path === "/api/admin/assignments");
+    expect(publishCall[0].data.attachmentUploadKeys).toHaveLength(2);
+    for (const key of publishCall[0].data.attachmentUploadKeys) {
+      expect(key).toMatch(/^attachment_/);
+    }
+
+    // 删除已上传附件 → 调 DELETE 暂存端点
+    const firstKey = page.data.attachments[0].key;
+    const firstUploadKey = page.data.attachments[0].uploadKey;
+    await page.removeAttachment({ currentTarget: { dataset: { key: firstKey } } });
+    expect(page.data.attachments).toHaveLength(1);
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: `/api/admin/attachment-uploads/${firstUploadKey}`,
+      method: "DELETE",
+    }));
+  });
+
+  it("blocks publish while an attachment is uploading or failed", async () => {
+    const api = classRouterApi({
+      "/api/admin/assignments": vi.fn(async () => ({ assignment: { id: 99 } })),
+    });
+    const readFile = vi.fn(({ success }) => success({ data: new Uint8Array([1]).buffer }));
+    // 上传永不返回 → 一直处于 uploading
+    const pendingRequest = vi.fn(() => {});
+    const chooseMedia = vi.fn(({ success }) => success({
+      tempFiles: [{ tempFilePath: "wxfile://tmp/photo.jpg", size: 1000, fileType: "image" }],
+    }));
+    const page = registerPage("admin/compose/compose.js", {
+      globalData: { api, session: adminSession(), apiBaseUrl: "https://api.example.com" },
+    }, {
+      chooseMedia,
+      getFileSystemManager: () => ({ readFile }),
+      request: pendingRequest,
+    });
+    await page.load();
+    page.setData({ content: "看图做题", dueDate: "2026-09-11", dueTime: "20:00" });
+    page.toggleStudent({ currentTarget: { dataset: { id: 12 } } });
+
+    page.chooseAttachmentImage();
+    expect(page.data.attachments[0].status).toBe("uploading");
+    await page.submit();
+    expect(page.data.error).toBe("附件还在上传中，请稍候");
+    expect(api.request.mock.calls
+      .filter(([options]) => options.path === "/api/admin/assignments")).toHaveLength(0);
+
+    // 上传失败行同样阻止发布
+    page.setData({
+      attachments: [{ ...page.data.attachments[0], status: "error", statusText: "上传失败" }],
+    });
+    await page.submit();
+    expect(page.data.error).toBe("有附件上传失败，请删除后重试");
   });
 
   it("refuses to publish without any target", async () => {
