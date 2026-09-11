@@ -926,7 +926,7 @@ async function saveFeedback(
 
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_IMAGE_COUNT = 100;
+const MAX_IMAGE_COUNT = 12;
 const MAX_REQUEST_IMAGE_BYTES = 24 * 1024 * 1024;
 const MAX_THUMBNAIL_BYTES = 200 * 1024;
 

@@ -538,6 +538,9 @@ describe("admin assignment pages", () => {
     page.toggleClass({ currentTarget: { dataset: { id: 1 } } });
     expect(page.data.students.find((student) => student.id === 11).checked).toBe(true);
     expect(page.data.targetCount).toBe(2);
+    // 选中态预计算到班级数据上（WXML 无法调用 indexOf），且选中班级的名单置顶。
+    expect(page.data.classes.find((item) => item.id === 1).selected).toBe(true);
+    expect(page.data.groups[0]).toEqual(expect.objectContaining({ key: "1", label: "一班 · 1 人" }));
     // 手动取消班内学生 → 该生成为 exclude，其余班级成员保留。
     page.toggleStudent({ currentTarget: { dataset: { id: 11 } } });
     expect(page.data.targetCount).toBe(1);

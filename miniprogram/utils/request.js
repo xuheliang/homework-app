@@ -62,6 +62,18 @@ function createApiClient({ wx, baseUrl, session }) {
     },
     downloadImage({ path, cacheKey }) {
       return new Promise((resolve, reject) => {
+        // 图片内容按随机键生成、不可变，命中本地缓存就直接复用，避免每次打开都重新下载。
+        const storeKey = `imgcache_${String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_")}`;
+        const cached = cacheKey ? wx.getStorageSync(storeKey) : "";
+        if (cached) {
+          try {
+            wx.getFileSystemManager().accessSync(cached);
+            resolve(cached);
+            return;
+          } catch (_) {
+            wx.removeStorageSync(storeKey);
+          }
+        }
         wx.request({
           url: path.startsWith("https://") ? path : `${root}${path}`,
           method: "GET",
@@ -76,7 +88,9 @@ function createApiClient({ wx, baseUrl, session }) {
             try {
               const safeKey = String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_");
               const filePath = `${wx.env.USER_DATA_PATH}/${safeKey}.${imageExtension(response.header)}`;
-              resolve(await writeImage(wx, filePath, response.data));
+              const saved = await writeImage(wx, filePath, response.data);
+              if (cacheKey) wx.setStorageSync(storeKey, saved);
+              resolve(saved);
             } catch (error) {
               reject(normalizeApiError(error));
             }

@@ -1,4 +1,4 @@
-export const MAX_IMAGE_COUNT = 100;
+export const MAX_IMAGE_COUNT = 12;
 export const TARGET_IMAGE_BYTES = 800 * 1024;
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024;

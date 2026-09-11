@@ -48,7 +48,7 @@ Page({
       }));
       const evening = tomorrowEveningBeijing();
       this.setData({
-        classes,
+        classes: this.decorateClasses(classes, []),
         students,
         dueDate: evening.date,
         dueTime: evening.time,
@@ -60,9 +60,12 @@ Page({
     }
   },
 
+  decorateClasses(classes, selectedClassIds) {
+    return classes.map((item) => ({ ...item, selected: selectedClassIds.includes(item.id) }));
+  },
+
   rebuildGroups() {
     const { students, classes, selectedClassIds, content } = this.data;
-    const nameById = new Map(classes.map((item) => [item.id, item.name]));
     const byClass = new Map();
     const unassigned = [];
     for (const student of students) {
@@ -75,12 +78,18 @@ Page({
         byClass.set(student.classId, list);
       }
     }
-    const groups = [];
-    if (unassigned.length) groups.push({ key: "unassigned", label: `未分组 · ${unassigned.length} 人`, students: unassigned });
-    for (const item of classes) {
+    const toGroup = (item) => {
       const list = byClass.get(item.id) || [];
-      groups.push({ key: String(item.id), label: `${item.name} · ${list.length} 人`, students: list });
-    }
+      return { key: String(item.id), label: `${item.name} · ${list.length} 人`, students: list };
+    };
+    // 选中的班级排到最前，避免老师在长名单里往下翻找。
+    const selected = classes.filter((item) => selectedClassIds.includes(item.id));
+    const rest = classes.filter((item) => !selectedClassIds.includes(item.id));
+    const groups = [
+      ...selected.map(toGroup),
+      ...(unassigned.length ? [{ key: "unassigned", label: `未分组 · ${unassigned.length} 人`, students: unassigned }] : []),
+      ...rest.map(toGroup),
+    ];
     this.setData({
       groups,
       selectedClassIds,
@@ -114,10 +123,13 @@ Page({
     const classId = Number(event.currentTarget.dataset.id);
     const selected = this.data.selectedClassIds;
     const nowSelected = !selected.includes(classId);
+    const selectedClassIds = nowSelected
+      ? [...selected, classId]
+      : selected.filter((item) => item !== classId);
     this.setData({
-      selectedClassIds: nowSelected
-        ? [...selected, classId]
-        : selected.filter((item) => item !== classId),
+      selectedClassIds,
+      // WXML 不支持在绑定里调用 indexOf，选中态必须预计算到数据上。
+      classes: this.decorateClasses(this.data.classes, selectedClassIds),
       // 与网页端一致：点选班级自动勾选全班学生，取消班级则整班取消勾选；
       // 否则未勾选的班级成员会被解析为 exclude，导致按班布置发给零个学生。
       students: this.data.students.map((student) => (

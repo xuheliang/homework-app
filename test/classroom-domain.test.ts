@@ -18,7 +18,7 @@ describe("classroom domain validation", () => {
     expect({ MAX_STUDENTS, MAX_QUESTIONS, MAX_IMAGES, MAX_ANSWER_CHARS }).toEqual({
       MAX_STUDENTS: 500,
       MAX_QUESTIONS: 20,
-      MAX_IMAGES: 100,
+      MAX_IMAGES: 12,
       MAX_ANSWER_CHARS: 2000,
     });
   });

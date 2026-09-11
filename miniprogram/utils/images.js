@@ -1,4 +1,4 @@
-const MAX_IMAGES = 100;
+const MAX_IMAGES = 12;
 
 // 微信小程序对 wx.request 有并发上限（10 个），一次性并发下载整组图片会触发
 // request:fail，因此图片下载统一走这个小并发队列。

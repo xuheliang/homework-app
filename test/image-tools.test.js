@@ -57,22 +57,22 @@ function compressionAdapters(encodedSizes, { decodeError, encodeError } = {}) {
 }
 
 describe("validateImageFiles", () => {
-  it("accepts all supported image types up to the one-hundred-file and eight MiB boundaries", () => {
+  it("accepts all supported image types up to the twelve-file and eight MiB boundaries", () => {
     const files = [
       image("one.jpg", MAX_IMAGE_BYTES, "image/jpeg"),
       image("two.png", 1, "image/png"),
       image("three.webp", 1, "image/webp"),
       image("four.gif", 1, "image/gif"),
-      ...Array.from({ length: 96 }, (_, index) => image(`extra-${index}.jpg`, 1, "image/jpeg")),
+      ...Array.from({ length: 8 }, (_, index) => image(`extra-${index}.jpg`, 1, "image/jpeg")),
     ];
 
     expect(validateImageFiles(files)).toEqual(files);
-    expect(MAX_IMAGE_COUNT).toBe(100);
+    expect(MAX_IMAGE_COUNT).toBe(12);
   });
 
   it.each([
     [[], "请至少选择 1 张图片"],
-    [Array.from({ length: 101 }, (_, index) => image(`${index}.jpg`, 1)), "最多选择 100 张图片"],
+    [Array.from({ length: 13 }, (_, index) => image(`${index}.jpg`, 1)), "最多选择 12 张图片"],
     [[image("bad.bmp", 1, "image/bmp")], "仅支持 JPG、PNG、WebP 或 GIF 图片"],
     [[image("empty.jpg", 0)], "图片不能为空"],
     [[image("large.jpg", MAX_IMAGE_BYTES + 1)], "单张图片不能超过 8 MiB"],

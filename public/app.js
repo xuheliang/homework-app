@@ -604,7 +604,7 @@ async function loadStudentAssignments(authEpoch = authGeneration.current()) {
             <div class="upload-row">
               <input id="image-${assignment.id}" name="images" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple required />
             </div>
-            <p class="upload-progress" aria-live="polite">请选择 1–100 张图片，系统会自动压缩并生成缩略图。</p>
+            <p class="upload-progress" aria-live="polite">请选择 1–12 张图片，系统会自动压缩并生成缩略图。</p>
             <div class="upload-preview-grid" aria-live="polite" aria-label="待提交图片预览"></div>
             <p class="form-hint">支持 JPG、PNG、WebP、GIF；每张不超过 8 MiB。图片会按选择顺序上传。</p>
           </div>
@@ -832,7 +832,7 @@ async function submitHomework(event) {
   const assets = preparedImages.get(form);
   if (!assets || assets.length < 1 || assets.length > 12) {
     submissionLock.release(form);
-    return toast("请先准备 1 至 100 张图片", true);
+    return toast("请先准备 1 至 12 张图片", true);
   }
   if (form.dataset.hasSubmission === "true" && !confirm("本次图片会整体替换上一次提交，确定继续吗？")) {
     submissionLock.release(form);

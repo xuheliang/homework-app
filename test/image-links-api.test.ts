@@ -61,7 +61,7 @@ async function fixture(imageCount = 1) {
   const submission = (await submitted.json<{
     submission: { id: number; images: Array<Record<string, unknown>> };
   }>()).submission;
-  // 提交接口上限 100 张；为验证签名分批（每批 100），直接在库中补到目标数量。
+  // 提交接口上限 12 张；为验证签名分批（每批 100），绕过接口直接在库中补到目标数量（存储余量 0–199）。
   if (imageCount > 1) {
     const now = Date.now();
     for (let index = 1; index < imageCount; index += 1) {

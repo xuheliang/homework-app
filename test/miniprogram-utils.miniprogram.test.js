@@ -84,6 +84,53 @@ describe("mini program session and request utilities", () => {
       data: expect.any(ArrayBuffer),
     }));
   });
+
+  it("serves a previously downloaded image from the local cache without a request", async () => {
+    const runtime = fakeWx({ homework_session_token: "t".repeat(43) });
+    const writeFile = vi.fn(({ success }) => success());
+    const accessSync = vi.fn();
+    runtime.getFileSystemManager = vi.fn(() => ({ writeFile, accessSync }));
+    runtime.request.mockImplementation(({ success }) => success({
+      statusCode: 200,
+      data: new Uint8Array([1, 2, 3]).buffer,
+      header: { "content-type": "image/jpeg" },
+    }));
+    const session = createSessionStore(runtime);
+    const client = createApiClient({ wx: runtime, baseUrl: "https://api.example.com", session });
+
+    const first = await client.downloadImage({
+      path: "/api/submission-images/9/thumbnail",
+      cacheKey: "submission-9-thumbnail",
+    });
+    const second = await client.downloadImage({
+      path: "/api/submission-images/9/thumbnail",
+      cacheKey: "submission-9-thumbnail",
+    });
+
+    expect(second).toBe(first);
+    expect(runtime.request).toHaveBeenCalledTimes(1);
+    expect(accessSync).toHaveBeenCalledWith(first);
+  });
+
+  it("re-downloads when the cached file was purged from disk", async () => {
+    const runtime = fakeWx({ homework_session_token: "t".repeat(43) });
+    const writeFile = vi.fn(({ success }) => success());
+    const accessSync = vi.fn(() => { throw new Error("gone"); });
+    runtime.getFileSystemManager = vi.fn(() => ({ writeFile, accessSync }));
+    runtime.request.mockImplementation(({ success }) => success({
+      statusCode: 200,
+      data: new Uint8Array([4]).buffer,
+      header: { "content-type": "image/png" },
+    }));
+    const session = createSessionStore(runtime);
+    const client = createApiClient({ wx: runtime, baseUrl: "https://api.example.com", session });
+
+    await client.downloadImage({ path: "/api/submission-images/9/thumbnail", cacheKey: "k1" });
+    const again = await client.downloadImage({ path: "/api/submission-images/9/thumbnail", cacheKey: "k1" });
+
+    expect(runtime.request).toHaveBeenCalledTimes(2);
+    expect(again).toBe("wxfile://usr/k1.png");
+  });
 });
 
 describe("mini program assignment and form utilities", () => {
@@ -127,7 +174,7 @@ describe("mini program image utilities", () => {
   it("enforces the image queue cap", () => {
     const full = addImages([], Array.from({ length: MAX_IMAGES }, (_, index) => ({ tempFilePath: `${index}` })));
     expect(full).toHaveLength(MAX_IMAGES);
-    expect(() => addImages(full, [{ tempFilePath: "extra" }])).toThrow("最多选择 100 张图片");
+    expect(() => addImages(full, [{ tempFilePath: "extra" }])).toThrow("最多选择 12 张图片");
   });
 
   it("builds one original and one thumbnail in a multipart body", () => {
