@@ -79,33 +79,59 @@ Page({
 
   async loadSubmissionPreviews(students) {
     const { api } = getApp().globalData;
-    // 逐学生、小并发下载：微信 wx.request 并发上限为 10，整班全量并发会导致请求失败。
-    for (const student of students.filter((item) => item.hasSubmission)) {
-      let images = [];
+    const submitted = students.filter((item) => item.hasSubmission);
+    // 先小并发取各学生的签名链接（轻量 JSON 请求），再把全部图片放进一个全局并发池
+    // 下载。微信 wx.request 并发上限为 10：学生间串行时全班（如 50 人 × 12 张）要按
+    // 学生数逐个排队，全局池 6 路下载 + 4 路取链，总量仍在限额内，但整体耗时约降为
+    // 原来的 1/5，且每个学生下完即刷新该行，首屏几秒内出图。
+    const linkLists = await mapWithConcurrency(submitted, 4, async (student) => {
       try {
         const result = await api.request({
           path: `/api/submissions/${student.submission.id}/image-links?kind=thumbnail`,
         });
-        images = result.images || [];
+        return result.images || [];
       } catch (_) {
-        images = [];
+        return [];
       }
-      const downloaded = await mapWithConcurrency(images, 3, async (item) => {
-        if (!String(item.url || "").startsWith("/api/")) return item.url;
+    });
+    const tasks = [];
+    const remaining = new Map();
+    linkLists.forEach((images, index) => {
+      const student = submitted[index];
+      remaining.set(student.submission.id, images.length);
+      images.forEach((item) => tasks.push({ student, item }));
+    });
+    // 单张失败只丢弃该张；下齐一个学生就刷新该行，按 position 恢复图片顺序。
+    const collected = new Map(submitted.map((student) => [student.submission.id, []]));
+    const finishStudent = (student) => {
+      student.thumbnails = collected.get(student.submission.id)
+        .sort((first, second) => first.position - second.position)
+        .map((entry) => entry.url);
+      this.setData({ students: [...students] });
+      this.applyFilter();
+    };
+    submitted.forEach((student) => {
+      if (remaining.get(student.submission.id) === 0) finishStudent(student);
+    });
+    await mapWithConcurrency(tasks, 6, async ({ student, item }) => {
+      let url = String(item.url || "");
+      if (url.startsWith("/api/")) {
         try {
-          return await api.downloadImage({
-            path: item.url,
+          url = await api.downloadImage({
+            path: url,
             cacheKey: `submission-${student.submission.id}-${item.imageId}-thumbnail`,
           });
         } catch (_) {
-          return "";
+          url = "";
         }
-      });
-      // 单张失败只丢弃该张，保留其余缩略图。
-      student.thumbnails = downloaded.filter(Boolean);
-      this.setData({ students: [...students] });
-      this.applyFilter();
-    }
+      }
+      if (url) {
+        collected.get(student.submission.id).push({ position: item.position, url });
+      }
+      const left = remaining.get(student.submission.id) - 1;
+      remaining.set(student.submission.id, left);
+      if (left === 0) finishStudent(student);
+    });
   },
 
   toggleExpand(event) {

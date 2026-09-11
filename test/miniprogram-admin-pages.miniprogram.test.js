@@ -770,6 +770,58 @@ describe("admin submission status and review pages", () => {
     expect(page.data.students[0].expanded).toBe(true);
   });
 
+  it("downloads thumbnails across students with one global concurrency pool", async () => {
+    const payload = statusPayload();
+    payload.students = [
+      {
+        id: 11, name: "张三", className: null, status: "submitted",
+        submission: { id: 41, submittedAt: Date.UTC(2026, 8, 11, 4), isLate: false, version: 1, images: [], answers: [], feedback: null },
+      },
+      {
+        id: 12, name: "李四", className: null, status: "submitted",
+        submission: { id: 42, submittedAt: Date.UTC(2026, 8, 11, 4), isLate: false, version: 1, images: [], answers: [], feedback: null },
+      },
+    ];
+    const imagesOf = (submissionId) => ({
+      images: Array.from({ length: 6 }, (_, index) => ({
+        imageId: submissionId * 10 + index,
+        position: index,
+        url: `/api/submission-images/${submissionId * 10 + index}/thumbnail`,
+      })),
+    });
+    const api = {
+      request: vi.fn(async ({ path }) => {
+        if (path === "/api/admin/assignments/21/status") return payload;
+        if (path === "/api/submissions/41/image-links?kind=thumbnail") return imagesOf(41);
+        if (path === "/api/submissions/42/image-links?kind=thumbnail") return imagesOf(42);
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+    };
+    let running = 0;
+    let peak = 0;
+    api.downloadImage = vi.fn(async ({ path }) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      running -= 1;
+      return `wxfile://${String(path).replace(/\W/g, "")}.jpg`;
+    });
+    const page = registerPage("admin/status/status.js", {
+      globalData: { api, session: adminSession() },
+    });
+    page.onLoad({ id: "21" });
+    await page.load();
+
+    // 旧的逐学生串行（每学生 3 并发）峰值最多 3；全局池应超过 3 且不超过 6。
+    expect(peak).toBeGreaterThan(3);
+    expect(peak).toBeLessThanOrEqual(6);
+    expect(page.data.students[0].thumbnails).toHaveLength(6);
+    expect(page.data.students[1].thumbnails).toHaveLength(6);
+    // 完成顺序可能乱序，但展示必须按 position 还原。
+    expect(page.data.students[0].thumbnails[0]).toBe("wxfile://apisubmissionimages410thumbnail.jpg");
+    expect(page.data.students[0].thumbnails[5]).toBe("wxfile://apisubmissionimages415thumbnail.jpg");
+  });
+
   it("reloads the review after an optimistic versioning conflict", async () => {
     const api = reviewApi({
       feedbackError: () => {
