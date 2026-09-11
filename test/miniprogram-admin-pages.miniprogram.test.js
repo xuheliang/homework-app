@@ -428,6 +428,39 @@ describe("admin assignment pages", () => {
     }));
   });
 
+  it("collapses secondary actions by default and filters assignments by keyword", async () => {
+    const api = assignmentApi();
+    const page = registerPage("admin/home/home.js", {
+      globalData: { api, session: adminSession() },
+    });
+    await page.load();
+
+    // 默认收起：只露出「查看提交」，其余操作点「更多操作」才展开。
+    expect(page.data.assignments.map((item) => item.actionsOpen)).toEqual([false, false]);
+    expect(page.data.visibleAssignments).toHaveLength(2);
+
+    page.toggleActions({ currentTarget: { dataset: { id: 21 } } });
+    expect(page.data.assignments[0].actionsOpen).toBe(true);
+    expect(page.data.assignments[1].actionsOpen).toBe(false);
+    page.toggleActions({ currentTarget: { dataset: { id: 21 } } });
+    expect(page.data.assignments[0].actionsOpen).toBe(false);
+
+    // 任务名模糊搜索：忽略首尾空格，无匹配时给空态。
+    page.onSearchInput({ detail: { value: " 朗读 " } });
+    expect(page.data.visibleAssignments.map((item) => item.id)).toEqual([21]);
+    page.onSearchInput({ detail: { value: "作文" } });
+    expect(page.data.visibleAssignments).toEqual([]);
+    page.clearSearch();
+    expect(page.data.keyword).toBe("");
+    expect(page.data.visibleAssignments).toHaveLength(2);
+
+    // 搜索态下展开操作不破坏过滤结果。
+    page.onSearchInput({ detail: { value: "朗读" } });
+    page.toggleActions({ currentTarget: { dataset: { id: 21 } } });
+    expect(page.data.visibleAssignments).toHaveLength(1);
+    expect(page.data.visibleAssignments[0].actionsOpen).toBe(true);
+  });
+
   it("asks for confirmation before state changes and edits the due time inline", async () => {
     const api = assignmentApi();
     const page = registerPage("admin/home/home.js", {

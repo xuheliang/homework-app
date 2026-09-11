@@ -13,9 +13,13 @@
     <view class="filter {{scope === 'current' ? 'active' : ''}}" data-scope="current" bindtap="changeScope">当前任务</view>
     <view class="filter {{scope === 'archived' ? 'active' : ''}}" data-scope="archived" bindtap="changeScope">历史归档</view>
   </view>
+  <view class="search-bar">
+    <input class="search-input" placeholder="搜索任务名称" value="{{keyword}}" bindinput="onSearchInput" confirm-type="search" />
+    <text wx:if="{{keyword}}" class="search-clear" bindtap="clearSearch">×</text>
+  </view>
   <view class="summary muted" wx:if="{{summaryText}}">{{summaryText}}</view>
 
-  <view class="assignment card" wx:for="{{assignments}}" wx:key="id">
+  <view class="assignment card" wx:for="{{visibleAssignments}}" wx:key="id">
     <view class="card-top">
       <status-pill label="{{item.statusLabel}}" tone="{{item.statusTone}}" />
       <view class="muted due">截止 {{item.dueText}}</view>
@@ -41,6 +45,14 @@
 
     <view class="action-row">
       <button class="button-quiet action-button" data-id="{{item.id}}" bindtap="openStatus">查看提交</button>
+      <button
+        wx:if="{{item.actions.length || item.canEditDue}}"
+        class="button-quiet action-button more-button"
+        data-id="{{item.id}}"
+        catchtap="toggleActions"
+      >更多操作<text class="more-chevron {{item.actionsOpen ? 'up' : ''}}">⌄</text></button>
+    </view>
+    <view class="action-row action-more" wx:if="{{item.actionsOpen}}">
       <block wx:for="{{item.actions}}" wx:for-item="action" wx:key="action">
         <button
           class="button-quiet action-button {{action.danger ? 'danger' : ''}}"
@@ -53,6 +65,10 @@
     </view>
   </view>
 
-  <empty-state wx:if="{{!loading && !assignments.length}}" title="{{scope === 'current' ? '当前没有任务' : '还没有归档任务'}}" description="点上方卡片布置第一份作业" />
+  <empty-state
+    wx:if="{{!loading && !visibleAssignments.length}}"
+    title="{{keyword ? '没有匹配的任务' : (scope === 'current' ? '当前没有任务' : '还没有归档任务')}}"
+    description="{{keyword ? '换个关键词试试' : '点上方卡片布置第一份作业'}}"
+  />
   <admin-nav active="home" />
 </view>

@@ -4,6 +4,13 @@ const { beijingParts, pickerToIso } = require("../../../utils/admin-datetime");
 
 const JSON_HEADER = { "content-type": "application/json" };
 
+// 任务名模糊搜索在客户端做:清单数据量小,输入即过滤,不额外请求后端。
+function filterAssignments(assignments, keyword) {
+  const trimmed = (keyword || "").trim().toLowerCase();
+  if (!trimmed) return assignments;
+  return assignments.filter((item) => (item.content || "").toLowerCase().includes(trimmed));
+}
+
 const STATUS_VIEWS = {
   published: { label: "已发布", tone: "blue" },
   withdrawn: { label: "已撤销", tone: "orange" },
@@ -36,6 +43,8 @@ Page({
   data: {
     scope: "current",
     assignments: [],
+    visibleAssignments: [],
+    keyword: "",
     summaryText: "",
     editingId: null,
     editDate: "",
@@ -68,10 +77,12 @@ Page({
         statusTone: (STATUS_VIEWS[item.status] || {}).tone || "blue",
         actions: ACTIONS[item.status] || [],
         canEditDue: item.status !== "archived",
+        actionsOpen: false,
       }));
       const missing = assignments.reduce((sum, item) => sum + (item.missing || 0), 0);
       this.setData({
         assignments,
+        visibleAssignments: filterAssignments(assignments, this.data.keyword),
         summaryText: this.data.scope === "current"
           ? `${assignments.length} 项任务 · 待收 ${missing} 份`
           : `共 ${assignments.length} 项归档任务`,
@@ -87,6 +98,29 @@ Page({
     if (scope === this.data.scope) return;
     this.setData({ scope, editingId: null });
     this.load();
+  },
+
+  onSearchInput(event) {
+    const keyword = event.detail.value || "";
+    this.setData({
+      keyword,
+      visibleAssignments: filterAssignments(this.data.assignments, keyword),
+    });
+  },
+
+  clearSearch() {
+    this.setData({ keyword: "", visibleAssignments: this.data.assignments });
+  },
+
+  toggleActions(event) {
+    const id = Number(event.currentTarget.dataset.id);
+    const assignments = this.data.assignments.map((item) => (
+      item.id === id ? { ...item, actionsOpen: !item.actionsOpen } : item
+    ));
+    this.setData({
+      assignments,
+      visibleAssignments: filterAssignments(assignments, this.data.keyword),
+    });
   },
 
   goCompose() {

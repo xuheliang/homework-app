@@ -8,6 +8,11 @@
 .filters { display: flex; gap: 10rpx; margin-top: 26rpx; padding: 8rpx; border-radius: 22rpx; background: #e5f3f6; }
 .filter { flex: 1; min-height: 72rpx; line-height: 72rpx; text-align: center; border-radius: 16rpx; color: #587580; font-size: 26rpx; }
 .filter.active { background: #fff; color: #087ea4; box-shadow: 0 6rpx 18rpx rgba(8, 90, 115, .1); font-weight: 700; }
+
+.search-bar { position: relative; margin-top: 20rpx; }
+.search-input { box-sizing: border-box; width: 100%; min-height: 80rpx; padding: 0 76rpx 0 28rpx; border: 2rpx solid #cee6ec; border-radius: 40rpx; background: #fff; font-size: 26rpx; }
+.search-clear { position: absolute; right: 12rpx; top: 0; bottom: 0; display: flex; align-items: center; padding: 0 18rpx; color: #8aa7b0; font-size: 40rpx; }
+
 .summary { margin: 18rpx 8rpx 0; font-size: 24rpx; }
 
 .assignment { margin-top: 20rpx; padding: 28rpx; }
@@ -23,5 +28,9 @@
 .editor-button { flex: 1; min-height: 72rpx; margin: 0; font-size: 26rpx; }
 
 .action-row { display: flex; flex-wrap: wrap; gap: 14rpx; margin-top: 24rpx; }
-.action-button { min-height: 68rpx; margin: 0; padding: 0 26rpx; font-size: 25rpx; line-height: 64rpx; }
+.action-button { flex: 1; width: auto; min-height: 68rpx; margin: 0; padding: 0 26rpx; font-size: 25rpx; line-height: 64rpx; }
 .action-button.danger { color: #be3f4b; border-color: #efc9ce; }
+.more-button { color: #587580; border-color: #d5e6ec; }
+.more-chevron { display: inline-block; margin-left: 8rpx; font-size: 24rpx; transition: transform .2s ease; }
+.more-chevron.up { transform: rotate(180deg); }
+.action-more { margin-top: 14rpx; padding-top: 18rpx; border-top: 1rpx solid #e7f1f3; }
