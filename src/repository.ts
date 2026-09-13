@@ -339,6 +339,11 @@ export interface AssignmentQuestionView extends QuestionInput {
   position: number;
 }
 
+export interface AssignmentQuestionUpdate {
+  id: number;
+  prompt: string;
+}
+
 export interface AssignmentAttachmentView {
   id: number;
   fileName: string;
@@ -588,7 +593,13 @@ export type AssignmentUpdateResult = "NOT_FOUND" | "INVALID_STATE" | AssignmentV
 export async function updateAssignmentRecord(
   db: CloudBaseDatabase,
   assignmentId: number,
-  values: { content?: string; dueAt?: number },
+  values: {
+    content?: string;
+    dueAt?: number;
+    questions?: AssignmentQuestionUpdate[];
+    keepAttachmentIds?: number[];
+    attachmentUploadKeys?: string[];
+  },
 ): Promise<AssignmentUpdateResult> {
   return db.call<AssignmentUpdateResult>("update_assignment", {
     assignmentId,

@@ -315,7 +315,7 @@ describe("teacher assignment integration", () => {
     expect(appSource).toContain('data-action="${action}"');
     expect(appSource).toContain("assignmentActionRequest");
     expect(appSource).toContain("deleteConfirmations()");
-    expect(appSource).toContain("assignment.status === \"archived\" ? \"\"");
+    expect(appSource).toContain("assignment.status !== \"published\" ? \"\"");
   });
 
   it("shows every ordered submission image in the teacher dialog", () => {

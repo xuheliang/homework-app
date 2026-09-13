@@ -835,6 +835,47 @@ function parseAttachmentUploadKeys(value: unknown): string[] {
   return value.map((entry) => parseIdempotencyKey(entry, "附件标识"));
 }
 
+function parsePositiveIdList(value: unknown, label: string, max: number): number[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > max) {
+    throw new ApiError(400, `${label}无效`);
+  }
+  const ids: number[] = [];
+  const seen = new Set<number>();
+  for (const entry of value) {
+    const id = positiveId(entry, label);
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+function parseQuestionEdits(value: unknown): Array<{ id: number; prompt: string }> | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 20) {
+    throw new ApiError(400, "简答题设置无效");
+  }
+  const seen = new Set<number>();
+  return value.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new ApiError(400, "简答题设置无效");
+    }
+    const candidate = item as Record<string, unknown>;
+    const id = positiveId(candidate.id, "题目编号");
+    if (seen.has(id) || typeof candidate.prompt !== "string") {
+      throw new ApiError(400, "简答题设置无效");
+    }
+    seen.add(id);
+    const prompt = candidate.prompt.trim();
+    if (answerLength(prompt) < 1 || answerLength(prompt) > 500) {
+      throw new ApiError(400, "简答题设置无效");
+    }
+    return { id, prompt };
+  });
+}
+
 async function editAssignment(
   request: Request,
   env: HomeworkEnvironment,
@@ -844,18 +885,50 @@ async function editAssignment(
   await requireAdmin(request, env);
   const assignmentId = parseAssignmentId(assignmentIdText);
   const body = await readJsonObject(request);
-  if (Object.prototype.hasOwnProperty.call(body, "questions")) {
-    throw new ApiError(409, "简答题发布后不能修改");
-  }
   const content = assignmentContent(body.content, true);
   const dueAt = assignmentDueAt(body.dueAt, true);
-  if (content === undefined && dueAt === undefined) {
+  const questions = parseQuestionEdits(body.questions);
+  const keepAttachmentIds = parsePositiveIdList(
+    body.keepAttachmentIds,
+    "附件编号",
+    MAX_ATTACHMENTS_PER_ASSIGNMENT,
+  );
+  const attachmentUploadKeys = body.attachmentUploadKeys === undefined
+    ? undefined
+    : parseAttachmentUploadKeys(body.attachmentUploadKeys);
+  if (
+    content === undefined
+    && dueAt === undefined
+    && questions === undefined
+    && keepAttachmentIds === undefined
+    && attachmentUploadKeys === undefined
+  ) {
     throw new ApiError(400, "没有需要修改的内容");
   }
-  const assignment = await updateAssignmentRecord(env.DB, assignmentId, { content, dueAt });
-  if (assignment === "NOT_FOUND") throw new ApiError(404, "作业不存在");
-  if (assignment === "INVALID_STATE") throw new ApiError(409, "已归档作业不能修改");
-  return json({ assignment });
+  try {
+    const assignment = await updateAssignmentRecord(env.DB, assignmentId, {
+      content,
+      dueAt,
+      questions,
+      keepAttachmentIds,
+      attachmentUploadKeys,
+    });
+    if (assignment === "NOT_FOUND") throw new ApiError(404, "作业不存在");
+    if (assignment === "INVALID_STATE") throw new ApiError(409, "仅已发布作业可以修改");
+    await flushImageDeletionQueueBestEffort(env);
+    return json({ assignment });
+  } catch (error) {
+    if (error instanceof Error && error.message === "INVALID_QUESTIONS") {
+      throw new ApiError(409, "只能修改已发布简答题的文案，不能新增、删除或重排题目");
+    }
+    if (error instanceof Error && error.message === "INVALID_ATTACHMENTS") {
+      throw new ApiError(400, "附件已失效，请重新上传");
+    }
+    if (error instanceof Error && error.message === "ATTACHMENTS_TOO_LARGE") {
+      throw new ApiError(400, "附件总大小不能超过 40 MiB");
+    }
+    throw error;
+  }
 }
 
 async function appendAssignmentTargets(

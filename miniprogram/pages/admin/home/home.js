@@ -19,6 +19,7 @@ const STATUS_VIEWS = {
 
 const ACTIONS = {
   published: [
+    { action: "edit", label: "编辑" },
     { action: "retarget", label: "补发学生" },
     { action: "withdraw", label: "撤销" },
     { action: "archive", label: "归档" },
@@ -120,7 +121,7 @@ Page({
         statusLabel: (STATUS_VIEWS[item.status] || {}).label || item.status,
         statusTone: (STATUS_VIEWS[item.status] || {}).tone || "blue",
         actions: ACTIONS[item.status] || [],
-        canEditDue: item.status !== "archived",
+        canEditDue: item.status === "published",
         actionsOpen: false,
       }));
       const missing = assignments.reduce((sum, item) => sum + (item.missing || 0), 0);
@@ -246,6 +247,10 @@ Page({
 
   changeState(event) {
     const { id, action } = event.currentTarget.dataset;
+    if (action === "edit") {
+      wx.navigateTo({ url: `/pages/admin/compose/compose?id=${id}` });
+      return;
+    }
     if (action === "retarget") {
       return this.retargetAssignment(event);
     }

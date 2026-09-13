@@ -427,6 +427,7 @@ describe("admin assignment pages", () => {
       statusTone: "blue",
       dueText: "09月12日 20:00",
       actions: [
+        { action: "edit", label: "编辑" },
         { action: "retarget", label: "补发学生" },
         { action: "withdraw", label: "撤销" },
         { action: "archive", label: "归档" },
@@ -800,6 +801,76 @@ describe("admin assignment pages", () => {
     const published = api.request.mock.calls
       .filter(([options]) => options.path === "/api/admin/assignments");
     expect(published).toHaveLength(0);
+  });
+
+  it("loads a published assignment for editing and patches content, original questions, and attachments", async () => {
+    const api = classRouterApi({
+      "/api/assignments?scope=current": vi.fn(async () => ({
+        assignments: [{
+          id: 21,
+          content: "看图做题",
+          dueAt: Date.UTC(2026, 8, 12, 12),
+          status: "published",
+          total: 2,
+          questions: [
+            { id: 31, prompt: "原题？", required: true, maxChars: 200 },
+          ],
+          attachments: [
+            { id: 71, fileName: "题目.png", contentType: "image/png", fileSize: 1200 },
+            { id: 72, fileName: "材料.pdf", contentType: "application/pdf", fileSize: 2200 },
+          ],
+        }],
+      })),
+      "/api/admin/assignments/21": vi.fn(async () => ({ assignment: { id: 21 } })),
+    });
+    const page = registerPage("admin/compose/compose.js", {
+      globalData: { api, session: adminSession() },
+    });
+    page.onLoad({ id: "21" });
+    await page.load();
+
+    expect(page.data.mode).toBe("edit");
+    expect(page.data.content).toBe("看图做题");
+    expect(page.data.targetCount).toBe(2);
+    expect(page.data.questions).toEqual([
+      { id: 31, prompt: "原题？", required: true, maxChars: 200 },
+    ]);
+    expect(page.data.attachments.map((item) => item.attachmentId)).toEqual([71, 72]);
+
+    page.onContentInput({ detail: { value: " 看图做题（修订） " } });
+    page.onQuestionInput({ currentTarget: { dataset: { index: 0 } }, detail: { value: "修订题？" } });
+    page.setData({
+      attachments: [
+        page.data.attachments[1],
+        {
+          key: "new_1",
+          uploadKey: "attachment_new",
+          name: "补充.png",
+          sizeText: "1 KiB",
+          contentType: "image/png",
+          kind: "image",
+          status: "done",
+          statusText: "已上传",
+        },
+      ],
+    });
+    await page.submit();
+
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/assignments/21",
+      method: "PATCH",
+      data: {
+        content: "看图做题（修订）",
+        dueAt: "2026-09-12T12:00:00.000Z",
+        questions: [{ id: 31, prompt: "修订题？" }],
+        keepAttachmentIds: [72],
+        attachmentUploadKeys: ["attachment_new"],
+      },
+      header: { "content-type": "application/json" },
+    }));
+    expect(globalThis.wx.showToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "作业已更新",
+    }));
   });
 });
 

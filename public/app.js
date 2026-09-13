@@ -606,7 +606,7 @@ function renderAdminAssignmentActions(assignment) {
         : "button compact-button";
     return `<button class="${classes} assignment-action" type="button" data-action="${action}" data-id="${id}">${assignmentActionLabel(action)}</button>`;
   }).join("");
-  const dueEditor = assignment.status === "archived" ? "" : `
+  const dueEditor = assignment.status !== "published" ? "" : `
     <label class="due-edit-label">完成时间
       <input class="due-edit" type="datetime-local" value="${escapeHtml(toDateTimeInput(assignment.dueAt))}" aria-label="修改完成时间" />
     </label>

@@ -11,6 +11,7 @@ import adminCredentialsSql from "../cloudbase/migrations/20260911000000_admin_cr
 import widenPositionSql from "../cloudbase/migrations/20260912000000_widen_image_position.sql?raw";
 import attachmentsSql from "../cloudbase/migrations/20260913000000_assignment_attachments.sql?raw";
 import assignmentRetargetSql from "../cloudbase/migrations/20260915000000_assignment_retarget.sql?raw";
+import publishedAssignmentEditSql from "../cloudbase/migrations/20260916000000_published_assignment_edit.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -363,5 +364,33 @@ describe("CloudBase assignment retarget migration", () => {
       "homework_assignment_target_operation(p_operation, p_payload)",
     );
     expect(assignmentRetargetSql).toContain("'__homework_rpc_result'");
+  });
+});
+
+describe("CloudBase published assignment edit migration", () => {
+  it("routes update_assignment through the published edit function", () => {
+    expect(publishedAssignmentEditSql).toMatch(
+      /CREATE OR REPLACE FUNCTION homework_assignment_edit_operation/i,
+    );
+    expect(publishedAssignmentEditSql).toContain("WHEN 'update_assignment' THEN");
+    expect(publishedAssignmentEditSql).toContain("v_status <> 'published'");
+    expect(publishedAssignmentEditSql).toContain(
+      "homework_assignment_edit_operation(p_operation, p_payload)",
+    );
+    expect(publishedAssignmentEditSql).toMatch(
+      /GRANT EXECUTE ON FUNCTION homework_assignment_edit_operation\(TEXT, JSONB\) TO service_role/i,
+    );
+  });
+
+  it("edits only existing questions and updates attachments transactionally", () => {
+    expect(publishedAssignmentEditSql).toContain("RAISE EXCEPTION 'INVALID_QUESTIONS'");
+    expect(publishedAssignmentEditSql).toMatch(/count\(DISTINCT \(entry->>'id'\)::BIGINT\)/i);
+    expect(publishedAssignmentEditSql).toMatch(/UPDATE assignment_questions q\s+SET prompt = btrim/i);
+    expect(publishedAssignmentEditSql).toContain("INSERT INTO image_deletion_queue");
+    expect(publishedAssignmentEditSql).toContain("jsonb_array_elements_text(p_payload->'keepAttachmentIds')");
+    expect(publishedAssignmentEditSql).toContain("att.assignment_id IS NULL");
+    expect(publishedAssignmentEditSql).toContain("att.expires_at > v_now");
+    expect(publishedAssignmentEditSql).toContain("v_total_count > 9");
+    expect(publishedAssignmentEditSql).toContain("v_total_bytes > 41943040");
   });
 });

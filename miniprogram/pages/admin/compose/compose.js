@@ -5,7 +5,7 @@ const {
   resolvedStudentCount,
   validateQuestionDrafts,
 } = require("../../../utils/admin-assignments");
-const { pickerToIso, tomorrowEveningBeijing } = require("../../../utils/admin-datetime");
+const { beijingParts, pickerToIso, tomorrowEveningBeijing } = require("../../../utils/admin-datetime");
 const { buildMultipart } = require("../../../utils/images");
 const { formatBytes } = require("../../../utils/admin-format");
 
@@ -68,6 +68,15 @@ function normalizeDraftQuestions(questions) {
     prompt: String(question.prompt || ""),
     required: question.required !== false,
     maxChars: question.maxChars === undefined ? 200 : question.maxChars,
+    }));
+}
+
+function normalizePublishedQuestions(questions) {
+  return (Array.isArray(questions) ? questions : []).slice(0, 20).map((question) => ({
+    id: Number(question.id),
+    prompt: String(question.prompt || ""),
+    required: question.required !== false,
+    maxChars: question.maxChars === undefined ? 200 : question.maxChars,
   }));
 }
 
@@ -90,6 +99,24 @@ function normalizeDraftAttachments(attachments) {
     }));
 }
 
+function normalizePublishedAttachments(attachments) {
+  return (Array.isArray(attachments) ? attachments : []).slice(0, MAX_ATTACHMENTS).map((item) => {
+    const contentType = String(item.contentType || "application/octet-stream");
+    return {
+      key: `existing_${item.id}`,
+      attachmentId: Number(item.id),
+      uploadKey: "",
+      name: String(item.fileName || "附件"),
+      sizeText: formatBytes(Number(item.fileSize) || 0),
+      contentType,
+      kind: contentType === "application/pdf" ? "pdf" : "image",
+      path: "",
+      status: "done",
+      statusText: "已发布",
+    };
+  });
+}
+
 function hasDraftContent(draft) {
   return Boolean(
     String(draft.content || "").trim()
@@ -102,6 +129,8 @@ function hasDraftContent(draft) {
 
 Page({
   data: {
+    mode: "create",
+    editingAssignmentId: 0,
     content: "",
     dueDate: "",
     dueTime: "",
@@ -117,6 +146,13 @@ Page({
     error: "",
   },
 
+  onLoad(options = {}) {
+    const assignmentId = Number(options.id);
+    if (Number.isInteger(assignmentId) && assignmentId > 0) {
+      this.setData({ mode: "edit", editingAssignmentId: assignmentId });
+    }
+  },
+
   onShow() {
     if (!ensureAdminSession(getApp().globalData.session)) return;
     if (!this.loaded) {
@@ -129,6 +165,27 @@ Page({
     const { api } = getApp().globalData;
     this.setData({ loading: true, error: "" });
     try {
+      if (this.data.mode === "edit") {
+        const result = await api.request({ path: "/api/assignments?scope=current" });
+        const assignment = (result.assignments || []).find((item) => item.id === this.data.editingAssignmentId);
+        if (!assignment) throw new Error("作业不存在或已不可编辑");
+        if (assignment.status !== "published") throw new Error("仅已发布作业可以编辑");
+        const due = beijingParts(assignment.dueAt);
+        this.setData({
+          content: String(assignment.content || ""),
+          dueDate: due.date,
+          dueTime: due.time,
+          classes: [],
+          selectedClassIds: [],
+          groups: [],
+          students: [],
+          questions: normalizePublishedQuestions(assignment.questions),
+          attachments: normalizePublishedAttachments(assignment.attachments),
+          targetCount: Number(assignment.total || 0),
+          loading: false,
+        });
+        return;
+      }
       const draft = readDraft();
       const [classResult, studentResult] = await Promise.all([
         api.request({ path: "/api/admin/classes" }),
@@ -214,6 +271,7 @@ Page({
   },
 
   saveDraft() {
+    if (this.data.mode === "edit") return;
     const { content, dueDate, dueTime, selectedClassIds, students, questions, attachments } = this.data;
     const draft = {
       savedAt: Date.now(),
@@ -286,6 +344,7 @@ Page({
   },
 
   addQuestion() {
+    if (this.data.mode === "edit") return;
     if (this.data.questions.length >= 20) {
       this.setData({ error: "简答题不能超过 20 道" });
       return;
@@ -298,6 +357,7 @@ Page({
   },
 
   removeQuestion(event) {
+    if (this.data.mode === "edit") return;
     const index = Number(event.currentTarget.dataset.index);
     this.setData({ questions: this.data.questions.filter((_, position) => position !== index) });
     this.saveDraft();
@@ -315,6 +375,7 @@ Page({
   },
 
   onMaxCharsInput(event) {
+    if (this.data.mode === "edit") return;
     const index = Number(event.currentTarget.dataset.index);
     this.setData({
       questions: this.data.questions.map((question, position) => (
@@ -326,6 +387,7 @@ Page({
   },
 
   onRequiredChange(event) {
+    if (this.data.mode === "edit") return;
     const index = Number(event.currentTarget.dataset.index);
     this.setData({
       questions: this.data.questions.map((question, position) => (
@@ -464,7 +526,7 @@ Page({
     const entry = this.data.attachments.find((item) => item.key === key);
     this.setData({ attachments: this.data.attachments.filter((item) => item.key !== key) });
     this.saveDraft();
-    if (entry && entry.status === "done") {
+    if (entry && entry.status === "done" && entry.uploadKey) {
       try {
         await getApp().globalData.api.request({
           path: `/api/admin/attachment-uploads/${entry.uploadKey}`,
@@ -499,7 +561,7 @@ Page({
     }
     const { students, selectedClassIds } = this.data;
     const checkedIds = students.filter((student) => student.checked).map((student) => student.id);
-    if (!selectedClassIds.length && !checkedIds.length) {
+    if (this.data.mode !== "edit" && !selectedClassIds.length && !checkedIds.length) {
       this.setData({ error: "请至少选择一个班级或一名学生" });
       return;
     }
@@ -514,6 +576,30 @@ Page({
     const { api } = getApp().globalData;
     this.setData({ submitting: true, error: "" });
     try {
+      if (this.data.mode === "edit") {
+        await api.request({
+          path: `/api/admin/assignments/${this.data.editingAssignmentId}`,
+          method: "PATCH",
+          data: {
+            content,
+            dueAt: pickerToIso(this.data.dueDate, this.data.dueTime),
+            questions: this.data.questions.map((question) => ({
+              id: question.id,
+              prompt: question.prompt,
+            })),
+            keepAttachmentIds: this.data.attachments
+              .filter((item) => item.attachmentId)
+              .map((item) => item.attachmentId),
+            attachmentUploadKeys: this.data.attachments
+              .filter((item) => item.uploadKey)
+              .map((item) => item.uploadKey),
+          },
+          header: JSON_HEADER,
+        });
+        wx.showToast({ icon: "success", title: "作业已更新" });
+        setTimeout(() => wx.navigateBack(), 700);
+        return;
+      }
       await api.request({
         path: "/api/admin/assignments",
         method: "POST",
