@@ -1,5 +1,5 @@
 const { ensureAdminSession } = require("../../../utils/admin-guard");
-const { buildMultipart } = require("../../../utils/images");
+const { buildMultipart, readFile, requestBinary } = require("../../../utils/images");
 const { countdownText, formatBytes, summarizeRosterPreview } = require("../../../utils/admin-format");
 
 const JSON_HEADER = { "content-type": "application/json" };
@@ -8,18 +8,6 @@ const MIME_BY_EXTENSION = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   csv: "text/csv",
 };
-
-function readFile(wx, filePath) {
-  return new Promise((resolve, reject) => {
-    wx.getFileSystemManager().readFile({ filePath, success: ({ data }) => resolve(data), fail: reject });
-  });
-}
-
-function requestBinary(wx, options) {
-  return new Promise((resolve, reject) => {
-    wx.request({ ...options, success: resolve, fail: reject });
-  });
-}
 
 Page({
   data: {

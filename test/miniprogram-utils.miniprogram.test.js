@@ -10,6 +10,11 @@ import {
   validateSecurityAnswer,
 } from "../miniprogram/utils/forms.js";
 import { addImages, buildMultipart, mapWithConcurrency, MAX_IMAGES } from "../miniprogram/utils/images.js";
+import {
+  buildCreateAssignmentPayload,
+  buildEditAssignmentPayload,
+  normalizePublishedAttachments,
+} from "../miniprogram/utils/admin-compose.js";
 
 function fakeWx(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -240,6 +245,57 @@ describe("mini program assignment and form utilities", () => {
     expect(() => validateSecurityAnswer("   ")).toThrow("请填写密保答案");
     expect(() => validateSecurityAnswer("一二三四五六七八九十一二三四五六七八九十一"))
       .toThrow("密保答案应为 1 至 20 个字符");
+  });
+});
+
+describe("mini program admin compose utilities", () => {
+  it("builds create and edit payloads with separate target semantics", () => {
+    const base = {
+      content: " 完成练习 ",
+      dueDate: "2026-09-11",
+      dueTime: "20:00",
+      questions: [{ id: 31, prompt: "说明思路", required: true, maxChars: 200 }],
+      attachments: [
+        { attachmentId: 7, uploadKey: "", status: "done" },
+        { uploadKey: "attachment_new", status: "done" },
+      ],
+      students: [
+        { id: 11, classId: 1, checked: true },
+        { id: 12, classId: null, checked: true },
+      ],
+      selectedClassIds: [1],
+    };
+
+    expect(buildCreateAssignmentPayload({ ...base, mode: "create" })).toEqual({
+      content: "完成练习",
+      dueAt: "2026-09-11T12:00:00.000Z",
+      questions: [{ prompt: "说明思路", required: true, maxChars: 200 }],
+      attachmentUploadKeys: ["attachment_new"],
+      classIds: [1],
+      includeStudentIds: [12],
+      excludeStudentIds: [],
+    });
+
+    expect(buildEditAssignmentPayload({ ...base, mode: "edit" })).toEqual({
+      content: "完成练习",
+      dueAt: "2026-09-11T12:00:00.000Z",
+      questions: [{ id: 31, prompt: "说明思路" }],
+      keepAttachmentIds: [7],
+      attachmentUploadKeys: ["attachment_new"],
+    });
+  });
+
+  it("normalizes published attachments for the compose edit list", () => {
+    expect(normalizePublishedAttachments([
+      { id: 72, fileName: "材料.pdf", contentType: "application/pdf", fileSize: 2048 },
+    ])).toEqual([expect.objectContaining({
+      key: "existing_72",
+      attachmentId: 72,
+      name: "材料.pdf",
+      kind: "pdf",
+      status: "done",
+      statusText: "已发布",
+    })]);
   });
 });
 

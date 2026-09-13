@@ -324,6 +324,35 @@ describe("student mini program page controllers", () => {
     }));
   });
 
+  it("clears stale attachment rows when a reloaded assignment has no attachments", async () => {
+    const api = {
+      request: vi.fn(async ({ path }) => {
+        if (path === "/api/assignments") {
+          return { assignments: [{
+            id: 7,
+            dueAt: Date.UTC(2026, 8, 12, 12),
+            content: "看图做题",
+            questions: [],
+            submission: null,
+            attachments: [],
+          }] };
+        }
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+    };
+    const page = registerPage("assignment-detail/assignment-detail.js", {
+      globalData: { api, session: {} },
+    });
+    page.setData({
+      assignmentId: 7,
+      attachments: [{ attachmentId: 71, fileName: "旧附件.pdf", isPdf: true, url: "/api/attachments/71" }],
+    });
+
+    await page.load();
+
+    expect(page.data.attachments).toEqual([]);
+  });
+
   it("maps the photo comment, overall comment, and per-question comments onto the detail page", async () => {
     const api = { request: vi.fn(async ({ path }) => {
       if (path === "/api/assignments") {

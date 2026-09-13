@@ -99,7 +99,10 @@ Page({
   // 附件元数据随作业列表下发；下载链接按需单独拉取（懒加载，省签名开销）。
   async loadAttachmentLinks(assignment) {
     const meta = (assignment && assignment.attachments) || [];
-    if (!meta.length) return;
+    if (!meta.length) {
+      this.setData({ attachments: [] });
+      return;
+    }
     const decorate = (linksById) => meta.map((item) => ({
       attachmentId: item.id,
       fileName: item.fileName,

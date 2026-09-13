@@ -1,19 +1,25 @@
 const { ensureAdminSession } = require("../../../utils/admin-guard");
-const { answerLength } = require("../../../utils/forms");
 const {
-  resolveAssignmentTargets,
   resolvedStudentCount,
-  validateQuestionDrafts,
 } = require("../../../utils/admin-assignments");
-const { beijingParts, pickerToIso, tomorrowEveningBeijing } = require("../../../utils/admin-datetime");
-const { buildMultipart } = require("../../../utils/images");
+const { beijingParts, tomorrowEveningBeijing } = require("../../../utils/admin-datetime");
+const { buildMultipart, readFile, requestBinary } = require("../../../utils/images");
 const { formatBytes } = require("../../../utils/admin-format");
+const {
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_IMAGE_BYTES,
+  MAX_ATTACHMENT_PDF_BYTES,
+  normalizeDraftQuestions,
+  normalizePublishedQuestions,
+  normalizeDraftAttachments,
+  normalizePublishedAttachments,
+  hasDraftContent,
+  buildEditAssignmentPayload,
+  buildCreateAssignmentPayload,
+} = require("../../../utils/admin-compose");
 
 const JSON_HEADER = { "content-type": "application/json" };
 const DRAFT_STORAGE_KEY = "homework_compose_draft_v1";
-const MAX_ATTACHMENTS = 9;
-const MAX_ATTACHMENT_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_ATTACHMENT_PDF_BYTES = 10 * 1024 * 1024;
 
 const IMAGE_MIME_BY_EXTENSION = {
   jpg: "image/jpeg",
@@ -22,18 +28,6 @@ const IMAGE_MIME_BY_EXTENSION = {
   webp: "image/webp",
   gif: "image/gif",
 };
-
-function readFile(wx, filePath) {
-  return new Promise((resolve, reject) => {
-    wx.getFileSystemManager().readFile({ filePath, success: ({ data }) => resolve(data), fail: reject });
-  });
-}
-
-function requestBinary(wx, options) {
-  return new Promise((resolve, reject) => {
-    wx.request({ ...options, success: resolve, fail: reject });
-  });
-}
 
 function attachmentUploadKey() {
   return `attachment_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
@@ -61,70 +55,6 @@ function removeDraft() {
   } catch (_) {
     // 忽略本地草稿清理失败。
   }
-}
-
-function normalizeDraftQuestions(questions) {
-  return (Array.isArray(questions) ? questions : []).slice(0, 20).map((question) => ({
-    prompt: String(question.prompt || ""),
-    required: question.required !== false,
-    maxChars: question.maxChars === undefined ? 200 : question.maxChars,
-    }));
-}
-
-function normalizePublishedQuestions(questions) {
-  return (Array.isArray(questions) ? questions : []).slice(0, 20).map((question) => ({
-    id: Number(question.id),
-    prompt: String(question.prompt || ""),
-    required: question.required !== false,
-    maxChars: question.maxChars === undefined ? 200 : question.maxChars,
-  }));
-}
-
-function normalizeDraftAttachments(attachments) {
-  return (Array.isArray(attachments) ? attachments : [])
-    .filter((item) => item && item.status === "done" && item.uploadKey)
-    .slice(0, MAX_ATTACHMENTS)
-    .map((item) => ({
-      key: String(item.key || item.uploadKey),
-      fingerprint: String(item.fingerprint || item.uploadKey),
-      queuedAt: Number(item.queuedAt) || Date.now(),
-      uploadKey: String(item.uploadKey),
-      name: String(item.name || "附件"),
-      sizeText: String(item.sizeText || ""),
-      contentType: String(item.contentType || "application/octet-stream"),
-      kind: item.kind === "pdf" ? "pdf" : "image",
-      path: String(item.path || ""),
-      status: "done",
-      statusText: "已上传",
-    }));
-}
-
-function normalizePublishedAttachments(attachments) {
-  return (Array.isArray(attachments) ? attachments : []).slice(0, MAX_ATTACHMENTS).map((item) => {
-    const contentType = String(item.contentType || "application/octet-stream");
-    return {
-      key: `existing_${item.id}`,
-      attachmentId: Number(item.id),
-      uploadKey: "",
-      name: String(item.fileName || "附件"),
-      sizeText: formatBytes(Number(item.fileSize) || 0),
-      contentType,
-      kind: contentType === "application/pdf" ? "pdf" : "image",
-      path: "",
-      status: "done",
-      statusText: "已发布",
-    };
-  });
-}
-
-function hasDraftContent(draft) {
-  return Boolean(
-    String(draft.content || "").trim()
-      || (draft.selectedClassIds || []).length
-      || (draft.checkedStudentIds || []).length
-      || normalizeDraftQuestions(draft.questions).some((question) => String(question.prompt || "").trim())
-      || normalizeDraftAttachments(draft.attachments).length,
-  );
 }
 
 Page({
@@ -540,37 +470,13 @@ Page({
 
   async submit() {
     if (this.data.submitting) return;
-    const content = this.data.content.trim();
-    if (answerLength(content) < 1 || answerLength(content) > 500) {
-      this.setData({ error: "作业内容需为 1–500 个字符" });
-      return;
-    }
-    if (!this.data.dueDate || !this.data.dueTime) {
-      this.setData({ error: "请选择完成时间" });
-      return;
-    }
-    const questions = this.data.questions.map((question) => ({
-      prompt: question.prompt,
-      required: Boolean(question.required),
-      maxChars: Number(question.maxChars),
-    }));
-    const validation = validateQuestionDrafts(questions);
-    if (!validation.valid) {
-      this.setData({ error: validation.message });
-      return;
-    }
-    const { students, selectedClassIds } = this.data;
-    const checkedIds = students.filter((student) => student.checked).map((student) => student.id);
-    if (this.data.mode !== "edit" && !selectedClassIds.length && !checkedIds.length) {
-      this.setData({ error: "请至少选择一个班级或一名学生" });
-      return;
-    }
-    if (this.data.attachments.some((item) => item.status === "uploading")) {
-      this.setData({ error: "附件还在上传中，请稍候" });
-      return;
-    }
-    if (this.data.attachments.some((item) => item.status === "error")) {
-      this.setData({ error: "有附件上传失败，请删除后重试" });
+    let payload;
+    try {
+      payload = this.data.mode === "edit"
+        ? buildEditAssignmentPayload(this.data)
+        : buildCreateAssignmentPayload(this.data);
+    } catch (error) {
+      this.setData({ error: error.message });
       return;
     }
     const { api } = getApp().globalData;
@@ -580,20 +486,7 @@ Page({
         await api.request({
           path: `/api/admin/assignments/${this.data.editingAssignmentId}`,
           method: "PATCH",
-          data: {
-            content,
-            dueAt: pickerToIso(this.data.dueDate, this.data.dueTime),
-            questions: this.data.questions.map((question) => ({
-              id: question.id,
-              prompt: question.prompt,
-            })),
-            keepAttachmentIds: this.data.attachments
-              .filter((item) => item.attachmentId)
-              .map((item) => item.attachmentId),
-            attachmentUploadKeys: this.data.attachments
-              .filter((item) => item.uploadKey)
-              .map((item) => item.uploadKey),
-          },
+          data: payload,
           header: JSON_HEADER,
         });
         wx.showToast({ icon: "success", title: "作业已更新" });
@@ -603,13 +496,7 @@ Page({
       await api.request({
         path: "/api/admin/assignments",
         method: "POST",
-        data: {
-          content,
-          dueAt: pickerToIso(this.data.dueDate, this.data.dueTime),
-          questions,
-          attachmentUploadKeys: this.data.attachments.map((item) => item.uploadKey),
-          ...resolveAssignmentTargets(students, selectedClassIds, checkedIds),
-        },
+        data: payload,
         header: JSON_HEADER,
       });
       wx.showToast({ icon: "success", title: "作业已发布" });

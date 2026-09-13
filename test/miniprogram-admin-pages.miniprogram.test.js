@@ -158,6 +158,10 @@ describe("admin mini program page controllers", () => {
       expect.objectContaining({ id: 12, classLabel: "未分组", classIndex: 0 }),
     ]);
 
+    page.changeFilter({ currentTarget: { dataset: { key: "1" } } });
+    expect(page.data.activeClassId).toBe(1);
+    expect(page.data.visibleStudents.map((student) => student.id)).toEqual([11]);
+
     page.changeFilter({ currentTarget: { dataset: { key: "unassigned" } } });
     expect(page.data.visibleStudents.map((student) => student.id)).toEqual([12]);
 

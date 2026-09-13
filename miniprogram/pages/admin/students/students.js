@@ -2,6 +2,12 @@ const { ensureAdminSession } = require("../../../utils/admin-guard");
 
 const JSON_HEADER = { "content-type": "application/json" };
 
+function normalizeClassFilter(value) {
+  if (value === "all" || value === "unassigned") return value;
+  const classId = Number(value);
+  return Number.isInteger(classId) && classId > 0 ? classId : "all";
+}
+
 Page({
   data: {
     classes: [],
@@ -72,7 +78,7 @@ Page({
   },
 
   changeFilter(event) {
-    this.setData({ activeClassId: event.currentTarget.dataset.key });
+    this.setData({ activeClassId: normalizeClassFilter(event.currentTarget.dataset.key) });
     this.applyFilter();
   },
 
