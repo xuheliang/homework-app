@@ -19,10 +19,12 @@ const STATUS_VIEWS = {
 
 const ACTIONS = {
   published: [
+    { action: "retarget", label: "补发学生" },
     { action: "withdraw", label: "撤销" },
     { action: "archive", label: "归档" },
   ],
   withdrawn: [
+    { action: "retarget", label: "补发学生" },
     { action: "publish", label: "恢复发布" },
     { action: "archive", label: "归档" },
   ],
@@ -39,11 +41,53 @@ const CONFIRM_TEXTS = {
   unarchive: "取消归档后任务会回到当前列表，确定继续吗？",
 };
 
+function splitStudentTokens(value) {
+  return Array.from(new Set(
+    String(value || "")
+      .split(/[\n,，;；]+/)
+      .map((item) => item.trim())
+      .filter(Boolean),
+  ));
+}
+
+function resolveRetargetStudentIds(students, tokens) {
+  const ids = [];
+  const missing = [];
+  const ambiguous = [];
+  const seen = new Set();
+
+  tokens.forEach((token) => {
+    const normalized = token.toLowerCase();
+    const loginMatches = students.filter((student) => (
+      String(student.loginName || "").toLowerCase() === normalized
+    ));
+    const nameMatches = loginMatches.length ? loginMatches : students.filter((student) => (
+      String(student.displayName || "").toLowerCase() === normalized
+    ));
+    if (nameMatches.length === 0) {
+      missing.push(token);
+      return;
+    }
+    if (nameMatches.length > 1) {
+      ambiguous.push(token);
+      return;
+    }
+    const id = Number(nameMatches[0].id);
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  });
+
+  return { ids, missing, ambiguous };
+}
+
 Page({
   data: {
     scope: "current",
     assignments: [],
     visibleAssignments: [],
+    students: [],
     keyword: "",
     summaryText: "",
     editingId: null,
@@ -133,8 +177,78 @@ Page({
     });
   },
 
+  async loadStudents() {
+    const { api } = getApp().globalData;
+    const result = await api.request({ path: "/api/admin/students" });
+    const students = result.students || [];
+    this.setData({ students });
+    return students;
+  },
+
+  async promptRetargetStudents() {
+    return new Promise((resolve) => {
+      wx.showModal({
+        title: "补发给学生",
+        content: "输入学生姓名或账号，多个用逗号或换行分隔。",
+        editable: true,
+        placeholderText: "例如：李四，lisi",
+        confirmText: "补发",
+        confirmColor: "#087ea4",
+        success: resolve,
+      });
+    });
+  },
+
+  async retargetAssignment(event) {
+    const id = Number(event.currentTarget.dataset.id);
+    const result = await this.promptRetargetStudents();
+    if (!result.confirm) return;
+
+    const tokens = splitStudentTokens(result.content);
+    if (!tokens.length) {
+      wx.showToast({ icon: "none", title: "请输入学生姓名或账号" });
+      return;
+    }
+
+    const { api } = getApp().globalData;
+    try {
+      const students = await this.loadStudents();
+      const matched = resolveRetargetStudentIds(students, tokens);
+      if (matched.missing.length) {
+        wx.showToast({ icon: "none", title: `未找到：${matched.missing[0]}` });
+        return;
+      }
+      if (matched.ambiguous.length) {
+        wx.showToast({ icon: "none", title: `${matched.ambiguous[0]} 同名，请输入账号` });
+        return;
+      }
+      if (!matched.ids.length) {
+        wx.showToast({ icon: "none", title: "请选择要补发的学生" });
+        return;
+      }
+
+      const response = await api.request({
+        path: `/api/admin/assignments/${id}/targets`,
+        method: "POST",
+        data: { studentIds: matched.ids },
+        header: JSON_HEADER,
+      });
+      const added = Number(response.added || 0);
+      wx.showToast({
+        icon: "none",
+        title: added > 0 ? `已补发 ${added} 人` : "学生已在名单中",
+      });
+      await this.load();
+    } catch (error) {
+      wx.showToast({ icon: "none", title: error.message });
+    }
+  },
+
   changeState(event) {
     const { id, action } = event.currentTarget.dataset;
+    if (action === "retarget") {
+      return this.retargetAssignment(event);
+    }
     if (action === "delete") {
       this.deleteArchived(event);
       return;

@@ -60,6 +60,7 @@ import {
 } from "./submission-drafts";
 import {
   abandonSubmissionDraft,
+  addAssignmentTargets,
   addSubmissionDraftImage,
   adminPasswordHash,
   assignmentStatus,
@@ -855,6 +856,23 @@ async function editAssignment(
   if (assignment === "NOT_FOUND") throw new ApiError(404, "作业不存在");
   if (assignment === "INVALID_STATE") throw new ApiError(409, "已归档作业不能修改");
   return json({ assignment });
+}
+
+async function appendAssignmentTargets(
+  request: Request,
+  env: HomeworkEnvironment,
+  assignmentIdText: string,
+): Promise<Response> {
+  requireMutationSource(request);
+  await requireAdmin(request, env);
+  const assignmentId = parseAssignmentId(assignmentIdText);
+  const body = await readJsonObject(request);
+  const studentIds = parseTargetSelection(body.studentIds);
+  const result = await addAssignmentTargets(env.DB, assignmentId, studentIds);
+  if (result === "NOT_FOUND") throw new ApiError(404, "作业不存在");
+  if (result === "INVALID_STATE") throw new ApiError(409, "已归档作业不能补发");
+  if (result === "INVALID_TARGETS") throw new ApiError(400, "请选择要补发的有效学生");
+  return json(result);
 }
 
 async function removeArchivedAssignment(
@@ -2014,6 +2032,12 @@ export async function handleRequest(
               : { submission: publicSubmission(student.submission) }),
           })),
         });
+      }
+      const assignmentTargetsMatch = url.pathname.match(
+        /^\/api\/admin\/assignments\/(\d+)\/targets$/,
+      );
+      if (request.method === "POST" && assignmentTargetsMatch) {
+        return await appendAssignmentTargets(request, env, assignmentTargetsMatch[1]);
       }
       const assignmentStateMatch = url.pathname.match(/^\/api\/admin\/assignments\/(\d+)\/state$/);
       if (request.method === "PATCH" && assignmentStateMatch) {

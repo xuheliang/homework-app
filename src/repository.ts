@@ -567,6 +567,22 @@ export async function assignmentStatus(db: CloudBaseDatabase, assignmentId: numb
   } | null>("assignment_status", { assignmentId });
 }
 
+export type AssignmentTargetAppendResult = "NOT_FOUND" | "INVALID_STATE" | "INVALID_TARGETS" | {
+  added: number;
+};
+
+export async function addAssignmentTargets(
+  db: CloudBaseDatabase,
+  assignmentId: number,
+  studentIds: number[],
+): Promise<AssignmentTargetAppendResult> {
+  return db.call<AssignmentTargetAppendResult>("add_assignment_targets", {
+    assignmentId,
+    studentIds,
+    now: Date.now(),
+  });
+}
+
 export type AssignmentUpdateResult = "NOT_FOUND" | "INVALID_STATE" | AssignmentView;
 
 export async function updateAssignmentRecord(

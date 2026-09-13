@@ -10,6 +10,7 @@ import imageFeedbackSql from "../cloudbase/migrations/20260910000000_image_feedb
 import adminCredentialsSql from "../cloudbase/migrations/20260911000000_admin_credentials.sql?raw";
 import widenPositionSql from "../cloudbase/migrations/20260912000000_widen_image_position.sql?raw";
 import attachmentsSql from "../cloudbase/migrations/20260913000000_assignment_attachments.sql?raw";
+import assignmentRetargetSql from "../cloudbase/migrations/20260915000000_assignment_retarget.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -341,5 +342,26 @@ describe("CloudBase assignment attachments migration", () => {
       /UNION\s*\n\s*SELECT att\.object_key/g,
     );
     expect(queueUnions?.length).toBe(2);
+  });
+});
+
+describe("CloudBase assignment retarget migration", () => {
+  it("adds an RPC for appending active students to existing non-archived assignments", () => {
+    expect(assignmentRetargetSql).toMatch(
+      /CREATE OR REPLACE FUNCTION homework_assignment_target_operation/i,
+    );
+    expect(assignmentRetargetSql).toContain("WHEN 'add_assignment_targets' THEN");
+    expect(assignmentRetargetSql).toContain("ON CONFLICT (assignment_id, student_id) DO NOTHING");
+    expect(assignmentRetargetSql).toContain("v_status = 'archived'");
+    expect(assignmentRetargetSql).toContain("s.active");
+  });
+
+  it("routes the append-target operation through the secured dispatcher", () => {
+    expect(assignmentRetargetSql).toMatch(/CREATE OR REPLACE FUNCTION homework_operation/i);
+    expect(assignmentRetargetSql).toContain("'add_assignment_targets'");
+    expect(assignmentRetargetSql).toContain(
+      "homework_assignment_target_operation(p_operation, p_payload)",
+    );
+    expect(assignmentRetargetSql).toContain("'__homework_rpc_result'");
   });
 });

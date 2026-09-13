@@ -398,6 +398,15 @@ describe("admin assignment pages", () => {
           ] };
         }
         if (path === "/api/assignments?scope=archived") return { assignments: [] };
+        if (path === "/api/admin/students") {
+          return {
+            students: [
+              { id: 11, loginName: "zhangsan", displayName: "张三", classId: 1, className: "一班" },
+              { id: 12, loginName: "lisi", displayName: "李四", classId: null, className: null },
+            ],
+          };
+        }
+        if (path === "/api/admin/assignments/21/targets") return { added: 1 };
         if (path === "/api/admin/assignments/21/state") return { assignment: {} };
         if (path === "/api/admin/assignments/21") return { assignment: {} };
         if (path === "/api/admin/assignments/22") return {};
@@ -417,7 +426,11 @@ describe("admin assignment pages", () => {
       statusLabel: "已发布",
       statusTone: "blue",
       dueText: "09月12日 20:00",
-      actions: [{ action: "withdraw", label: "撤销" }, { action: "archive", label: "归档" }],
+      actions: [
+        { action: "retarget", label: "补发学生" },
+        { action: "withdraw", label: "撤销" },
+        { action: "archive", label: "归档" },
+      ],
       canEditDue: true,
     }));
     expect(page.data.assignments[1].actions).toEqual([
@@ -493,6 +506,29 @@ describe("admin assignment pages", () => {
       data: { dueAt: "2026-09-15T00:30:00.000Z" },
     }));
     expect(page.data.editingId).toBe(null);
+  });
+
+  it("retargets an existing assignment to a newly added student by name", async () => {
+    const api = assignmentApi();
+    const page = registerPage("admin/home/home.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: modalConfirm("李四") });
+    await page.load();
+
+    await page.changeState({ currentTarget: { dataset: { id: 21, action: "retarget" } } });
+
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/students",
+    }));
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/admin/assignments/21/targets",
+      method: "POST",
+      data: { studentIds: [12] },
+      header: { "content-type": "application/json" },
+    }));
+    expect(globalThis.wx.showToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: "已补发 1 人",
+    }));
   });
 
   it("deletes archived work behind two consecutive confirmations", async () => {
