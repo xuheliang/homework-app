@@ -1312,6 +1312,20 @@ async function readSubmissionDraft(
   return json({ draft: publicSubmissionDraft(draft) });
 }
 
+function logDraftImageUploadFailure(
+  stage: "parse" | "storage" | "database",
+  context: { imageType?: string; imageSize?: number; thumbnailSize?: number; position?: number },
+  error: unknown,
+): void {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(JSON.stringify({
+    event: "submission_draft_image_upload_failed",
+    stage,
+    ...context,
+    error: message.slice(0, 500),
+  }));
+}
+
 async function uploadSubmissionDraftImage(
   request: Request,
   env: HomeworkEnvironment,
@@ -1322,7 +1336,8 @@ async function uploadSubmissionDraftImage(
   let form: FormData;
   try {
     form = await request.formData();
-  } catch {
+  } catch (error) {
+    logDraftImageUploadFailure("parse", {}, error);
     throw new ApiError(400, "图片上传内容无效");
   }
   const imageFields = form.getAll("image");
@@ -1362,6 +1377,12 @@ async function uploadSubmissionDraftImage(
   try {
     await putImagesWithRollback(env.SUBMISSIONS, uploadedObjects);
   } catch (error) {
+    logDraftImageUploadFailure("storage", {
+      imageType: image.type,
+      imageSize: image.size,
+      thumbnailSize: thumbnail.size,
+      position,
+    }, error);
     await queueFailedFreshImageCleanup(env, error);
     throw error;
   }
@@ -1386,6 +1407,12 @@ async function uploadSubmissionDraftImage(
       image: publicSubmissionDraft({ ...draft, images: [stored] }).images[0],
     }, stored.objectKey === objectKey ? 201 : 200);
   } catch (error) {
+    logDraftImageUploadFailure("database", {
+      imageType: image.type,
+      imageSize: image.size,
+      thumbnailSize: thumbnail.size,
+      position,
+    }, error);
     const { failed } = await deleteImages(env.SUBMISSIONS, [objectKey, thumbnailObjectKey]);
     if (failed.length > 0) await queueImageDeletionKeys(env.DB, failed);
     mapSubmissionDraftError(error);

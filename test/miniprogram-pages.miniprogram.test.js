@@ -161,6 +161,35 @@ describe("student mini program page controllers", () => {
     expect(page.canSubmit()).toBe(false);
   });
 
+  it("keeps the server upload error on the failed image for the retry UI", async () => {
+    const api = { request: vi.fn().mockResolvedValue({ draft: { id: "draft_123" } }) };
+    const readFile = vi.fn(({ success }) => success({ data: new Uint8Array([1, 2, 3]).buffer }));
+    const compressImage = vi.fn(({ src, success }) => success({ tempFilePath: `${src}.compressed` }));
+    const request = vi.fn(({ success }) => success({
+      statusCode: 500,
+      data: { error: "服务器暂时不可用" },
+    }));
+    const page = registerPage("assignment-detail/assignment-detail.js", {
+      globalData: {
+        api,
+        apiBaseUrl: "https://api.example.com",
+        session: { authorizationHeader: () => ({ authorization: "Bearer token" }) },
+      },
+    }, {
+      compressImage,
+      request,
+      getFileSystemManager: () => ({ readFile }),
+    });
+    page.setData({ images: [{ tempFilePath: "work.jpg", uploadKey: "upload_123", status: "waiting" }] });
+
+    await page.startUploads();
+
+    expect(page.data.images[0]).toEqual(expect.objectContaining({
+      status: "error",
+      error: "服务器暂时不可用",
+    }));
+  });
+
   it("runs the two-step password reset and lands on the success state", async () => {
     const api = { request: vi.fn().mockResolvedValue({
       hasSecurityQuestion: true,
