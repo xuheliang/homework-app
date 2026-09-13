@@ -1,0 +1,14 @@
+<view class="brand-page safe-bottom">
+  <view class="state-note" wx:if="{{loading}}">正在加载…</view>
+  <view class="state-note" wx:elif="{{error}}">
+    <view>{{error}}</view>
+    <button class="button-quiet retry" bindtap="load">重新加载</button>
+  </view>
+  <block wx:else>
+    <view class="hero-card card" wx:if="{{imagePath || text}}">
+      <image wx:if="{{imagePath}}" class="hero-image" src="{{imagePath}}" mode="widthFix" bindtap="preview" />
+      <view wx:if="{{text}}" class="hero-text {{imagePath ? 'with-image' : ''}}">{{text}}</view>
+    </view>
+    <view class="state-note" wx:else>还没有内容，等等再来看看</view>
+  </block>
+</view>

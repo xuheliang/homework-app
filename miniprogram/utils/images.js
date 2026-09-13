@@ -135,4 +135,7 @@ module.exports = {
   buildMultipart,
   mapWithConcurrency,
   uploadDraftImage,
+  readFile,
+  compressImage,
+  requestBinary,
 };

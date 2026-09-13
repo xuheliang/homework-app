@@ -1,0 +1,27 @@
+<view class="page-shell admin-page">
+  <view class="error-text error" wx:if="{{error}}">{{error}}</view>
+
+  <view class="card section-card" wx:if="{{!loading}}">
+    <view class="section-title">品牌展示页</view>
+    <view class="hint muted">开启后，登录页的「邹邹作业栏」可以点进这里配置的内容。</view>
+
+    <view class="switch-row">
+      <view class="switch-label">允许点击品牌名进入展示页</view>
+      <switch checked="{{enabled}}" bindchange="toggleEnabled" color="#087ea4" />
+    </view>
+
+    <view class="field-label">展示文案（{{text.length}}/500）</view>
+    <textarea class="field text-area" placeholder="写点什么给大家看…" value="{{text}}" bindinput="updateText" maxlength="500" auto-height />
+
+    <view class="field-label">展示图片</view>
+    <image wx:if="{{imagePath}}" class="brand-image" src="{{imagePath}}" mode="widthFix" />
+    <view class="muted hint" wx:else>{{hasImage ? "图片加载中…" : "还没有图片，可以加一张海报或合影。"}}</view>
+    <view class="image-actions">
+      <button class="button-quiet action" loading="{{uploading}}" disabled="{{uploading}}" bindtap="chooseImage">{{hasImage ? "更换图片" : "选择图片"}}</button>
+      <button wx:if="{{hasImage}}" class="button-quiet action danger-outline" bindtap="removeImage">删除图片</button>
+    </view>
+
+    <button class="button-primary save" loading="{{saving}}" disabled="{{saving}}" bindtap="save">保存设置</button>
+    <button class="button-quiet preview" bindtap="preview">预览展示页</button>
+  </view>
+</view>

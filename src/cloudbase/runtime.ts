@@ -67,9 +67,6 @@ export function createCloudBaseEnvironment(context?: unknown): HomeworkEnvironme
   return {
     DB: createCloudBaseDatabase(app.rdb(), rpcSecret),
     SUBMISSIONS: createCloudBaseStorage(app.storage),
-    ASSETS: {
-      fetch: async () => new Response("Not Found", { status: 404 }),
-    },
     ADMIN_PASSWORD: adminPassword,
     APP_TIME_ZONE: process.env.APP_TIME_ZONE || "Asia/Shanghai",
   };

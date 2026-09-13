@@ -4,8 +4,10 @@
 .aura-two { width: 360rpx; height: 360rpx; left: -210rpx; bottom: 80rpx; background: rgba(8, 126, 164, .12); }
 .brand { position: relative; text-align: center; }
 .logo { width: 136rpx; height: 136rpx; border-radius: 32rpx; box-shadow: 0 18rpx 40rpx rgba(8, 126, 164, .2); }
-.eyebrow { display: inline-block; margin-top: 28rpx; padding: 8rpx 18rpx; border-radius: 999rpx; background: #d9f3f5; color: #087ea4; font-size: 23rpx; font-weight: 650; }
-.brand-name { margin-top: 14rpx; font-size: 54rpx; font-weight: 760; letter-spacing: 3rpx; color: #103845; }
+.brand-name { margin-top: 26rpx; font-size: 54rpx; font-weight: 760; letter-spacing: 3rpx; color: #103845; }
+.brand-star { font-size: 36rpx; color: #f0a53a; margin: 0 12rpx; vertical-align: 8rpx; }
+.brand-hl { color: #087ea4; }
+.brand-tappable:active { opacity: .72; }
 .brand-note { margin-top: 14rpx; color: #527682; font-size: 27rpx; }
 .login-card { position: relative; margin-top: 62rpx; padding: 42rpx 36rpx 34rpx; }
 .welcome { font-size: 38rpx; font-weight: 700; }

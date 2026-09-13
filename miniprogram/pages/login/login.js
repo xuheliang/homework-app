@@ -1,8 +1,19 @@
 Page({
-  data: { name: "", password: "", loading: false, error: "" },
+  data: { name: "", password: "", loading: false, error: "", brandEnabled: false },
   onLoad() {
     const { session } = getApp().globalData;
     if (session.token()) this.redirectAfterLogin((session.user() || {}).role);
+    this.loadBrandLanding();
+  },
+  // 彩蛋：管理员开启后，点品牌名可悄悄进入展示页，页面上不做任何提示；拉取失败静默保持不可点。
+  loadBrandLanding() {
+    getApp().globalData.api.request({ path: "/api/brand-landing", auth: false })
+      .then((config) => this.setData({ brandEnabled: config.enabled === true }))
+      .catch(() => {});
+  },
+  openBrandLanding() {
+    if (!this.data.brandEnabled) return;
+    wx.navigateTo({ url: "/pages/brand/brand" });
   },
   redirectAfterLogin(role) {
     if (role === "admin") wx.reLaunch({ url: "/pages/admin/home/home" });

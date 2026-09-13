@@ -1,30 +1,23 @@
 {
-  "name": "homework-workers-app",
+  "name": "homework-app",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
     "check": "tsc --noEmit",
     "test": "vitest",
     "test:all": "vitest run && npm run test:dom && npm run test:miniprogram",
     "test:dom": "vitest run --config vitest.dom.config.ts",
     "test:miniprogram": "vitest run --config vitest.miniprogram.config.ts",
-    "deploy": "wrangler deploy",
-    "db:migrate:local": "wrangler d1 migrations apply homework-app-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply homework-app-db --remote",
     "build:cloudbase": "node scripts/build-cloudbase.mjs",
     "check:cloudbase": "npm run build:cloudbase && test -f functions/homework-api/index.js && test -f functions/homework-cleanup/index.js"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.0.0",
-    "@cloudflare/workers-types": "5.20260826.1",
     "@types/node": "^22.10.0",
     "esbuild": "^0.28.2",
     "happy-dom": "^20.11.8",
     "typescript": "^5.9.2",
-    "vitest": "4.1.11",
-    "wrangler": "4.125.0"
+    "vitest": "4.1.11"
   },
   "dependencies": {
     "@cloudbase/js-sdk": "3.9.2",

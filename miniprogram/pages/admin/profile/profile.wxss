@@ -14,6 +14,9 @@
 
 .danger-title { color: #be3f4b; }
 .danger-outline { color: #be3f4b; border-color: #efc9ce; }
+.danger-card .entry-row { margin: -4rpx 0; }
+.compact-hint { margin-bottom: 0; }
+.danger-panel { margin-top: 18rpx; padding-top: 18rpx; border-top: 1rpx solid #f0d3d7; }
 
 .password-input { margin-top: 18rpx; padding: 0 24rpx; font-size: 28rpx; }
 .password-input + .password-input { margin-top: 16rpx; }

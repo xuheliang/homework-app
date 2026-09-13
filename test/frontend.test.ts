@@ -90,6 +90,12 @@ describe("assignment attachments on the web", () => {
     expect(appSource).toContain("附件还在上传中，请稍候");
   });
 
+  it("dedupes the same file picked repeatedly within 3 seconds", () => {
+    // 防手抖/弱网重选：同一文件 3 秒内重复入队即跳过，避免重复上传。
+    expect(appSource).toContain("const fingerprint = `${file.name}::${file.size}`");
+    expect(appSource).toContain("item.fingerprint === fingerprint && now - item.queuedAt < 3000");
+  });
+
   it("renders student attachment links: images open inline, PDFs download", () => {
     const render = appSource.match(/function renderAttachmentList\([\s\S]*?\n\}/)?.[0];
     expect(render).toBeDefined();

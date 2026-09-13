@@ -76,10 +76,17 @@ function createApiClient({ wx, baseUrl, session }) {
         const storeKey = `imgcache_${String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_")}`;
         const cached = cacheKey ? wx.getStorageSync(storeKey) : "";
         if (cached) {
+          const fsm = wx.getFileSystemManager();
           try {
-            wx.getFileSystemManager().accessSync(cached);
-            resolve(cached);
-            return;
+            fsm.accessSync(cached);
+            try {
+              // 0 字节坏缓存会令预览失败还反复复用；能取到大小时校验非空，坏则清掉重下。
+              if (fsm.statSync(cached).size === 0) wx.removeStorageSync(storeKey);
+              else { resolve(cached); return; }
+            } catch (_) {
+              resolve(cached);
+              return;
+            }
           } catch (_) {
             wx.removeStorageSync(storeKey);
           }
@@ -97,6 +104,11 @@ function createApiClient({ wx, baseUrl, session }) {
             }
             try {
               const safeKey = String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_");
+              // 对象偶发最终一致性会回空体；落到空文件会坏缓存并令预览失败，直接拒绝不缓存。
+              if (!response.data || response.data.byteLength === 0) {
+                reject(normalizeApiError({ errMsg: "图片内容为空，请稍后重试" }));
+                return;
+              }
               const filePath = `${wx.env.USER_DATA_PATH}/${safeKey}.${imageExtension(response.header)}`;
               const saved = await writeImage(wx, filePath, response.data);
               if (cacheKey) wx.setStorageSync(storeKey, saved);
@@ -117,10 +129,17 @@ function createApiClient({ wx, baseUrl, session }) {
         const storeKey = `filecache_${String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_")}`;
         const cached = cacheKey ? wx.getStorageSync(storeKey) : "";
         if (cached) {
+          const fsm = wx.getFileSystemManager();
           try {
-            wx.getFileSystemManager().accessSync(cached);
-            resolve(cached);
-            return;
+            fsm.accessSync(cached);
+            try {
+              // 0 字节坏缓存会令打开失败还反复复用；能取到大小时校验非空，坏则清掉重下。
+              if (fsm.statSync(cached).size === 0) wx.removeStorageSync(storeKey);
+              else { resolve(cached); return; }
+            } catch (_) {
+              resolve(cached);
+              return;
+            }
           } catch (_) {
             wx.removeStorageSync(storeKey);
           }
@@ -138,6 +157,11 @@ function createApiClient({ wx, baseUrl, session }) {
             }
             try {
               const safeKey = String(cacheKey).replace(/[^A-Za-z0-9_-]/g, "_");
+              // 对象偶发最终一致性会回空体；落到空 PDF 会令 wx.openDocument 失败并坏缓存，直接拒绝不缓存。
+              if (!response.data || response.data.byteLength === 0) {
+                reject(normalizeApiError({ errMsg: "附件内容为空，请稍后重试" }));
+                return;
+              }
               const extension = attachmentExtension(response.header, fileName);
               const filePath = `${wx.env.USER_DATA_PATH}/${safeKey}.${extension}`;
               const saved = await writeImage(wx, filePath, response.data);

@@ -17,7 +17,7 @@ export function feedbackLabel(feedback, submission) {
   if (!feedback) return "";
   return Number(feedback.reviewedVersion) < Number(submission?.version)
     ? "针对上一次提交"
-    : "老师已批注";
+    : "邹邹已批注";
 }
 
 export function reminderReadRequest(reminder) {

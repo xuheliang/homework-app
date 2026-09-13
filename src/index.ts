@@ -66,6 +66,7 @@ import {
   ATTACHMENT_UPLOAD_TTL_MS,
   changeAdminPassword,
   changeStudentPassword,
+  clearBrandImage,
   type AssignmentView,
   type AssignmentScope,
   type AssignmentStateAction,
@@ -85,6 +86,7 @@ import {
   discardAttachmentUpload,
   discardReferencedQueuedImageKeys,
   expireSubmissionDrafts,
+  getBrandLanding,
   listAdminAssignments,
   listAssignmentAttachmentsForSession,
   listClasses,
@@ -111,12 +113,13 @@ import {
   renameClass,
   saveStudentImportPreview,
   searchStudents,
+  setBrandImage,
+  setBrandLanding,
   stageAttachmentUpload,
   studentImportPreview,
   studentCredentialsById,
   studentCredentialsByLogin,
   studentSecurityQuestionByLogin,
-  sweepExpiredAttachments,
   SubmissionNotEligibleError,
   SubmissionFeedbackTargetError,
   SubmissionDraftError,
@@ -130,7 +133,7 @@ import {
 } from "./repository";
 import type { HomeworkEnvironment, HomeworkImageStore } from "./platform";
 
-export async function flushImageDeletionQueue(env: Env): Promise<void> {
+export async function flushImageDeletionQueue(env: HomeworkEnvironment): Promise<void> {
   const queued = await queuedImageKeys(env.DB, 50);
   const keys = await discardReferencedQueuedImageKeys(env.DB, queued);
   if (keys.length === 0) return;
@@ -141,7 +144,7 @@ export async function flushImageDeletionQueue(env: Env): Promise<void> {
   if (failed.length > 0) await markImageDeletesFailed(env.DB, failed);
 }
 
-async function flushImageDeletionQueueBestEffort(env: Env): Promise<void> {
+async function flushImageDeletionQueueBestEffort(env: HomeworkEnvironment): Promise<void> {
   try {
     await flushImageDeletionQueue(env);
   } catch (error) {
@@ -151,7 +154,7 @@ async function flushImageDeletionQueueBestEffort(env: Env): Promise<void> {
   }
 }
 
-async function queueFailedFreshImageCleanup(env: Env, error: unknown): Promise<void> {
+async function queueFailedFreshImageCleanup(env: HomeworkEnvironment, error: unknown): Promise<void> {
   const keys = failedImageCleanupKeys(error);
   if (keys.length === 0) return;
   try {
@@ -190,7 +193,7 @@ function publicAssignment(assignment: AssignmentView) {
   };
 }
 
-async function login(request: Request, env: Env): Promise<Response> {
+async function login(request: Request, env: HomeworkEnvironment): Promise<Response> {
   const miniProgram = isMiniProgramRequest(request);
   if (!miniProgram) requireSameOrigin(request);
   const body = await readJsonObject(request);
@@ -267,7 +270,7 @@ function parseSecurityQuestionInput(
 }
 
 async function updateAdminPassword(
-  env: Env,
+  env: HomeworkEnvironment,
   session: Session,
   body: Record<string, unknown>,
 ): Promise<Response> {
@@ -293,7 +296,7 @@ async function updateAdminPassword(
   return new Response(null, { status: 204 });
 }
 
-async function updateMyPassword(request: Request, env: Env): Promise<Response> {
+async function updateMyPassword(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   const session = await getSession(request, env);
   if (!session) throw new ApiError(401, "请先登录");
@@ -333,7 +336,7 @@ async function updateMyPassword(request: Request, env: Env): Promise<Response> {
   return new Response(null, { status: 204 });
 }
 
-async function passwordResetQuestion(request: Request, env: Env): Promise<Response> {
+async function passwordResetQuestion(request: Request, env: HomeworkEnvironment): Promise<Response> {
   const miniProgram = isMiniProgramRequest(request);
   if (!miniProgram) requireSameOrigin(request);
   const body = await readJsonObject(request);
@@ -347,7 +350,7 @@ async function passwordResetQuestion(request: Request, env: Env): Promise<Respon
   });
 }
 
-async function passwordResetConfirm(request: Request, env: Env): Promise<Response> {
+async function passwordResetConfirm(request: Request, env: HomeworkEnvironment): Promise<Response> {
   const miniProgram = isMiniProgramRequest(request);
   if (!miniProgram) requireSameOrigin(request);
   const body = await readJsonObject(request);
@@ -365,7 +368,7 @@ async function passwordResetConfirm(request: Request, env: Env): Promise<Respons
   return new Response(null, { status: 204 });
 }
 
-async function logout(request: Request, env: Env): Promise<Response> {
+async function logout(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   const session = await getSession(request, env);
   if (session) {
@@ -377,11 +380,11 @@ async function logout(request: Request, env: Env): Promise<Response> {
   });
 }
 
-async function requireAdmin(request: Request, env: Env) {
+async function requireAdmin(request: Request, env: HomeworkEnvironment) {
   return requireRole(await getSession(request, env), "admin");
 }
 
-async function addStudents(request: Request, env: Env): Promise<Response> {
+async function addStudents(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   await requireAdmin(request, env);
   const body = await readJsonObject(request);
@@ -437,7 +440,7 @@ function isUniqueConstraintError(error: unknown): boolean {
   return error instanceof Error && /unique|duplicate/i.test(error.message);
 }
 
-async function classesOverview(request: Request, env: Env): Promise<Response> {
+async function classesOverview(request: Request, env: HomeworkEnvironment): Promise<Response> {
   await requireAdmin(request, env);
   const [classes, unassigned] = await Promise.all([
     listClasses(env.DB),
@@ -446,7 +449,7 @@ async function classesOverview(request: Request, env: Env): Promise<Response> {
   return json({ classes, unassignedCount: unassigned.length });
 }
 
-async function addClass(request: Request, env: Env): Promise<Response> {
+async function addClass(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   await requireAdmin(request, env);
   const name = parseClassName((await readJsonObject(request)).name);
@@ -460,7 +463,7 @@ async function addClass(request: Request, env: Env): Promise<Response> {
 
 async function editClass(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   classIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -479,7 +482,7 @@ async function editClass(
 
 async function removeClass(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   classIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -493,7 +496,7 @@ async function removeClass(
 
 async function moveStudent(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   studentIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -547,7 +550,7 @@ async function fileSha256(file: File): Promise<string> {
     .join("");
 }
 
-async function previewStudentImport(request: Request, env: Env): Promise<Response> {
+async function previewStudentImport(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   const session = await requireAdmin(request, env);
   let form: FormData;
@@ -586,7 +589,7 @@ function importToken(value: unknown): string {
   return value;
 }
 
-async function commitStudentImport(request: Request, env: Env): Promise<Response> {
+async function commitStudentImport(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   const session = await requireAdmin(request, env);
   const token = importToken((await readJsonObject(request)).token);
@@ -601,7 +604,7 @@ async function commitStudentImport(request: Request, env: Env): Promise<Response
 
 async function downloadStudentImportErrors(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   tokenText: string,
 ): Promise<Response> {
   const session = await requireAdmin(request, env);
@@ -621,7 +624,7 @@ async function downloadStudentImportErrors(
   });
 }
 
-async function reminderInbox(env: Env, studentId: number, now = Date.now()) {
+async function reminderInbox(env: HomeworkEnvironment, studentId: number, now = Date.now()) {
   const [assignments, reads] = await Promise.all([
     listReminderInputs(env.DB, studentId),
     listReminderReads(env.DB, studentId),
@@ -633,12 +636,12 @@ async function reminderInbox(env: Env, studentId: number, now = Date.now()) {
   };
 }
 
-async function listReminders(request: Request, env: Env): Promise<Response> {
+async function listReminders(request: Request, env: HomeworkEnvironment): Promise<Response> {
   const session = requireRole(await getSession(request, env), "student");
   return json(await reminderInbox(env, session.studentId!));
 }
 
-async function readReminder(request: Request, env: Env): Promise<Response> {
+async function readReminder(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   const session = requireRole(await getSession(request, env), "student");
   const body = await readJsonObject(request);
@@ -670,7 +673,7 @@ async function readReminder(request: Request, env: Env): Promise<Response> {
 
 async function removeStudent(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   studentIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -688,7 +691,7 @@ async function removeStudent(
 
 async function resetPassword(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   studentIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -707,7 +710,7 @@ async function resetPassword(
   return new Response(null, { status: 204 });
 }
 
-async function removeAllStudents(request: Request, env: Env): Promise<Response> {
+async function removeAllStudents(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   await requireAdmin(request, env);
   const body = await readJsonObject(request);
@@ -766,7 +769,7 @@ function assignmentStateAction(body: Record<string, unknown>): AssignmentStateAc
   return body.action as AssignmentStateAction;
 }
 
-async function addAssignment(request: Request, env: Env): Promise<Response> {
+async function addAssignment(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   await requireAdmin(request, env);
   const body = await readJsonObject(request);
@@ -833,7 +836,7 @@ function parseAttachmentUploadKeys(value: unknown): string[] {
 
 async function editAssignment(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   assignmentIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -856,7 +859,7 @@ async function editAssignment(
 
 async function removeArchivedAssignment(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   assignmentIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -875,7 +878,7 @@ async function removeArchivedAssignment(
 
 async function changeAssignmentState(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   assignmentIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -890,7 +893,7 @@ async function changeAssignmentState(
 
 async function saveFeedback(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   submissionIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -992,7 +995,7 @@ function contentDispositionFileName(fileName: string): string {
 
 async function submitImage(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   assignmentIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -1150,7 +1153,7 @@ function publicCompletedSubmission(
   };
 }
 
-async function queueAndFlushImageKeys(env: Env, keys: string[]): Promise<void> {
+async function queueAndFlushImageKeys(env: HomeworkEnvironment, keys: string[]): Promise<void> {
   if (keys.length === 0) return;
   await queueImageDeletionKeys(env.DB, keys);
   await flushImageDeletionQueueBestEffort(env);
@@ -1171,7 +1174,7 @@ function mapSubmissionDraftError(error: unknown): never {
   throw error;
 }
 
-async function requireOwnedActiveDraft(request: Request, env: Env, draftIdText: string) {
+async function requireOwnedActiveDraft(request: Request, env: HomeworkEnvironment, draftIdText: string) {
   const session = requireRole(await getSession(request, env), "student");
   const draftId = parseDraftId(draftIdText);
   const draft = await submissionDraftById(env.DB, draftId, session.studentId!);
@@ -1184,7 +1187,7 @@ async function requireOwnedActiveDraft(request: Request, env: Env, draftIdText: 
   return { session, draftId, draft };
 }
 
-async function createSubmissionDraft(request: Request, env: Env): Promise<Response> {
+async function createSubmissionDraft(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   const session = requireRole(await getSession(request, env), "student");
   const body = await readJsonObject(request);
@@ -1211,7 +1214,7 @@ async function createSubmissionDraft(request: Request, env: Env): Promise<Respon
 
 async function readSubmissionDraft(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   draftIdText: string,
 ): Promise<Response> {
   const { draft } = await requireOwnedActiveDraft(request, env, draftIdText);
@@ -1220,7 +1223,7 @@ async function readSubmissionDraft(
 
 async function uploadSubmissionDraftImage(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   draftIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -1300,7 +1303,7 @@ async function uploadSubmissionDraftImage(
 
 async function deleteSubmissionDraftImage(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   draftIdText: string,
   imageIdText: string,
 ): Promise<Response> {
@@ -1319,7 +1322,7 @@ async function deleteSubmissionDraftImage(
 
 async function abandonSubmissionDraftRequest(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   draftIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -1335,7 +1338,7 @@ async function abandonSubmissionDraftRequest(
 
 async function completeSubmissionDraftRequest(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   draftIdText: string,
 ): Promise<Response> {
   requireMutationSource(request);
@@ -1379,7 +1382,7 @@ async function completeSubmissionDraftRequest(
 
 async function readSubmissionImage(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   submissionIdText: string,
 ): Promise<Response> {
   const session = requireSession(await getSession(request, env));
@@ -1391,11 +1394,11 @@ async function readSubmissionImage(
   const first = submission.images[0];
   if (!first) throw new ApiError(404, "作业图片暂时不可用，请稍后刷新");
   const image = await getImage(env.SUBMISSIONS, first.objectKey);
-  if (!image) throw new ApiError(404, "作业图片暂时不可用，请稍后刷新");
+  if (!image || image.byteLength === 0) throw new ApiError(404, "作业图片暂时不可用，请稍后刷新");
   return new Response(image, {
     headers: {
       "content-type": first.contentType,
-      "content-length": String(first.fileSize),
+      "content-length": String(image.byteLength),
       "cache-control": "private, no-store",
       "content-disposition": "inline",
       "x-content-type-options": "nosniff",
@@ -1405,7 +1408,7 @@ async function readSubmissionImage(
 
 async function readSubmissionImageByMetadataId(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   imageIdText: string,
 ): Promise<Response> {
   const session = requireSession(await getSession(request, env));
@@ -1415,11 +1418,11 @@ async function readSubmissionImageByMetadataId(
     throw new ApiError(403, "没有访问权限");
   }
   const value = await getImage(env.SUBMISSIONS, image.objectKey);
-  if (!value) throw new ApiError(404, "作业图片暂时不可用，请稍后刷新");
+  if (!value || value.byteLength === 0) throw new ApiError(404, "作业图片暂时不可用，请稍后刷新");
   return new Response(value, {
     headers: {
       "content-type": image.contentType,
-      "content-length": String(image.fileSize),
+      "content-length": String(value.byteLength),
       "cache-control": "private, no-store",
       "content-disposition": "inline",
       "x-content-type-options": "nosniff",
@@ -1429,7 +1432,7 @@ async function readSubmissionImageByMetadataId(
 
 async function readSubmissionThumbnailByMetadataId(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   imageIdText: string,
 ): Promise<Response> {
   const session = requireSession(await getSession(request, env));
@@ -1456,7 +1459,7 @@ async function readSubmissionThumbnailByMetadataId(
 
 async function readSubmissionImageLinks(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   submissionIdText: string,
 ): Promise<Response> {
   const session = requireSession(await getSession(request, env));
@@ -1481,16 +1484,14 @@ async function readSubmissionImageLinks(
   // 分批签名：对象存储一次签过多元 key 容易超时/超限，整批失败会把列表全量回退到
   // 鉴权代理路径。按批签名，部分成功用直链、失败的那几张单独回退，保证大列表稳定。
   const signed: Map<string, string> = new Map();
-  if (imageStore.signedUrls) {
-    const BATCH = 50;
-    for (let start = 0; start < keys.length; start += BATCH) {
-      const batch = keys.slice(start, start + BATCH);
-      try {
-        const batchUrls = await imageStore.signedUrls(batch, 600);
-        for (const [key, url] of batchUrls) signed.set(key, url);
-      } catch {
-        // 这一批签名失败，留空，下面按 key 回退代理路径。
-      }
+  const BATCH = 50;
+  for (let start = 0; start < keys.length; start += BATCH) {
+    const batch = keys.slice(start, start + BATCH);
+    try {
+      const batchUrls = await imageStore.signedUrls(batch, 600);
+      for (const [key, url] of batchUrls) signed.set(key, url);
+    } catch {
+      // 这一批签名失败，留空，下面按 key 回退代理路径。
     }
   }
   return json({
@@ -1506,7 +1507,7 @@ async function readSubmissionImageLinks(
   });
 }
 
-async function uploadAttachment(request: Request, env: Env): Promise<Response> {
+async function uploadAttachment(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   await requireAdmin(request, env);
   let form: FormData;
@@ -1552,8 +1553,15 @@ async function uploadAttachment(request: Request, env: Env): Promise<Response> {
     throw new ApiError(409, "附件标识已被其他文件使用");
   }
   try {
+    // file.size 来自 multipart 分段头，arrayBuffer() 才是真实字节；二者不一致说明分段读取有误
+    // （历史上 MIME 修复过渡期出现过 size 标 48142 但内容为 0 的坏对象）。校验不一致即拒绝，
+    // 避免把空内容当成功存进对象存储。
+    const buffer = await file.arrayBuffer();
+    if (buffer.byteLength === 0 || buffer.byteLength !== file.size) {
+      throw new ApiError(400, "附件内容读取异常，请重新选择后再上传");
+    }
     await putImagesWithRollback(env.SUBMISSIONS, [
-      { key: staged.objectKey, value: await file.arrayBuffer() },
+      { key: staged.objectKey, value: buffer },
     ]);
   } catch (error) {
     await queueFailedFreshImageCleanup(env, error);
@@ -1569,7 +1577,7 @@ async function uploadAttachment(request: Request, env: Env): Promise<Response> {
   }, 201);
 }
 
-async function discardAttachment(request: Request, env: Env, uploadKeyText: string): Promise<Response> {
+async function discardAttachment(request: Request, env: HomeworkEnvironment, uploadKeyText: string): Promise<Response> {
   requireMutationSource(request);
   await requireAdmin(request, env);
   const uploadKey = parseIdempotencyKey(uploadKeyText, "附件标识");
@@ -1582,9 +1590,134 @@ async function discardAttachment(request: Request, env: Env, uploadKeyText: stri
   return new Response(null, { status: 204 });
 }
 
+// ---- 登录页品牌落地页(小程序端)----
+// 读端点公开(登录页尚未登录);图片经代理下发,URL 带 ?v=updatedAt 做缓存破坏,
+// 换图即换 URL,因此可以长缓存。
+
+const MAX_BRAND_TEXT_CHARS = 500;
+
+function imageContentTypeForKey(key: string): string {
+  const extension = key.split(".").pop()?.toLowerCase();
+  return {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    gif: "image/gif",
+  }[extension ?? ""] ?? "application/octet-stream";
+}
+
+async function readBrandLanding(request: Request, env: HomeworkEnvironment): Promise<Response> {
+  const config = await getBrandLanding(env.DB);
+  return json({
+    enabled: config.enabled,
+    text: config.text,
+    imageUrl: config.imageKey ? `/api/brand-landing/image?v=${config.updatedAt}` : null,
+  });
+}
+
+async function readBrandLandingImage(request: Request, env: HomeworkEnvironment): Promise<Response> {
+  const config = await getBrandLanding(env.DB);
+  if (!config.imageKey) throw new ApiError(404, "品牌图片不存在");
+  const value = await getImage(env.SUBMISSIONS, config.imageKey);
+  // 空 ArrayBuffer 是 truthy,需显式判空(与附件下载同一坑)。
+  if (!value || value.byteLength === 0) throw new ApiError(404, "品牌图片暂时不可用,请稍后刷新");
+  return new Response(value, {
+    headers: {
+      "content-type": imageContentTypeForKey(config.imageKey),
+      "content-length": String(value.byteLength),
+      "cache-control": "public, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+async function updateBrandLanding(request: Request, env: HomeworkEnvironment): Promise<Response> {
+  requireMutationSource(request);
+  await requireAdmin(request, env);
+  const body = await readJsonObject(request);
+  const enabled = body.enabled;
+  const text = typeof body.text === "string" ? body.text.trim() : null;
+  if (typeof enabled !== "boolean") throw new ApiError(400, "开关状态无效");
+  if (text === null || answerLength(text) > MAX_BRAND_TEXT_CHARS) {
+    throw new ApiError(400, `落地页文案不能超过 ${MAX_BRAND_TEXT_CHARS} 个字符`);
+  }
+  const config = await setBrandLanding(env.DB, { enabled, text, now: Date.now() });
+  return json({
+    brandLanding: {
+      enabled: config.enabled,
+      text: config.text,
+      imageUrl: config.imageKey ? `/api/brand-landing/image?v=${config.updatedAt}` : null,
+    },
+  });
+}
+
+async function uploadBrandImage(request: Request, env: HomeworkEnvironment): Promise<Response> {
+  requireMutationSource(request);
+  await requireAdmin(request, env);
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    throw new ApiError(400, "图片上传内容无效");
+  }
+  const fileFields = form.getAll("file");
+  if (fileFields.length !== 1 || !(fileFields[0] instanceof File)) {
+    throw new ApiError(400, "请选择一张图片");
+  }
+  const file = fileFields[0];
+  if (!IMAGE_TYPES.has(file.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP、GIF 图片");
+  if (file.size === 0) throw new ApiError(400, "图片不能为空");
+  if (file.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
+  const objectKey = `brand/${crypto.randomUUID()}.${imageExtension(file.type)}`;
+  try {
+    const buffer = await file.arrayBuffer();
+    // 与附件上传同一校验:分段读取字节数必须与声明大小一致,拒绝静默空对象。
+    if (buffer.byteLength === 0 || buffer.byteLength !== file.size) {
+      throw new ApiError(400, "图片内容读取异常,请重新选择后再上传");
+    }
+    await putImagesWithRollback(env.SUBMISSIONS, [{ key: objectKey, value: buffer }]);
+  } catch (error) {
+    await queueFailedFreshImageCleanup(env, error);
+    throw error;
+  }
+  let previousKey: string | null;
+  try {
+    previousKey = await setBrandImage(env.DB, { imageKey: objectKey, now: Date.now() });
+  } catch (error) {
+    // 对象已上传但配置写入失败:把新对象入删除队列,避免孤儿。
+    await queueImageDeletionKeys(env.DB, [objectKey]);
+    await flushImageDeletionQueueBestEffort(env);
+    throw error;
+  }
+  if (previousKey && previousKey !== objectKey) {
+    await queueImageDeletionKeys(env.DB, [previousKey]);
+    await flushImageDeletionQueueBestEffort(env);
+  }
+  const config = await getBrandLanding(env.DB);
+  return json({
+    brandLanding: {
+      enabled: config.enabled,
+      text: config.text,
+      imageUrl: config.imageKey ? `/api/brand-landing/image?v=${config.updatedAt}` : null,
+    },
+  }, 201);
+}
+
+async function removeBrandImage(request: Request, env: HomeworkEnvironment): Promise<Response> {
+  requireMutationSource(request);
+  await requireAdmin(request, env);
+  const previousKey = await clearBrandImage(env.DB, Date.now());
+  if (previousKey) {
+    await queueImageDeletionKeys(env.DB, [previousKey]);
+    await flushImageDeletionQueueBestEffort(env);
+  }
+  return new Response(null, { status: 204 });
+}
+
 async function readAttachmentLinks(
   request: Request,
-  env: Env,
+  env: HomeworkEnvironment,
   assignmentIdText: string,
 ): Promise<Response> {
   const session = requireSession(await getSession(request, env));
@@ -1595,16 +1728,14 @@ async function readAttachmentLinks(
   const keys = attachments.map((attachment) => attachment.objectKey);
   const imageStore: HomeworkImageStore = env.SUBMISSIONS;
   const signed: Map<string, string> = new Map();
-  if (imageStore.signedUrls) {
-    const BATCH = 50;
-    for (let start = 0; start < keys.length; start += BATCH) {
-      const batch = keys.slice(start, start + BATCH);
-      try {
-        const batchUrls = await imageStore.signedUrls(batch, 600);
-        for (const [key, url] of batchUrls) signed.set(key, url);
-      } catch {
-        // 这一批签名失败，留空，下面按 key 回退代理路径。
-      }
+  const BATCH = 50;
+  for (let start = 0; start < keys.length; start += BATCH) {
+    const batch = keys.slice(start, start + BATCH);
+    try {
+      const batchUrls = await imageStore.signedUrls(batch, 600);
+      for (const [key, url] of batchUrls) signed.set(key, url);
+    } catch {
+      // 这一批签名失败，留空，下面按 key 回退代理路径。
     }
   }
   return json({
@@ -1618,7 +1749,7 @@ async function readAttachmentLinks(
   });
 }
 
-async function readAttachment(request: Request, env: Env, attachmentIdText: string): Promise<Response> {
+async function readAttachment(request: Request, env: HomeworkEnvironment, attachmentIdText: string): Promise<Response> {
   const session = requireSession(await getSession(request, env));
   const attachmentId = Number(attachmentIdText);
   if (!Number.isSafeInteger(attachmentId) || attachmentId <= 0) {
@@ -1628,11 +1759,14 @@ async function readAttachment(request: Request, env: Env, attachmentIdText: stri
   if (attachment === "NOT_FOUND") throw new ApiError(404, "附件不存在");
   if (attachment === "FORBIDDEN") throw new ApiError(403, "没有访问权限");
   const value = await getImage(env.SUBMISSIONS, attachment.objectKey);
-  if (!value) throw new ApiError(404, "附件暂时不可用，请稍后刷新");
+  // 空 ArrayBuffer 是 truthy，需显式判空：COS 偶发最终一致性或历史坏对象会返回 0 字节，
+  // 若放行会造成 content-length 与 body 不符的挂起响应（客户端收到空体并坏缓存）。
+  if (!value || value.byteLength === 0) throw new ApiError(404, "附件暂时不可用，请稍后刷新");
   return new Response(value, {
     headers: {
       "content-type": attachment.contentType,
-      "content-length": String(attachment.fileSize),
+      // 以真实字节长为准，避免与 body 不符导致连接挂起。
+      "content-length": String(value.byteLength),
       // 对象键为 uuid 不可变，允许客户端长缓存；图片内联预览，PDF 作为下载。
       "cache-control": "private, max-age=31536000, immutable",
       "content-disposition": attachment.contentType === "application/pdf"
@@ -1666,13 +1800,13 @@ function parseCleanupExpected(value: unknown, month: string): MonthlyCleanupPrev
   return { month, ...numbers };
 }
 
-async function previewCleanupMonth(request: Request, env: Env): Promise<Response> {
+async function previewCleanupMonth(request: Request, env: HomeworkEnvironment): Promise<Response> {
   await requireAdmin(request, env);
   const month = new URL(request.url).searchParams.get("month") ?? "";
   return json(await previewMonthlyCleanup(env.DB, cleanupBounds(month)));
 }
 
-async function deleteCleanupMonth(request: Request, env: Env): Promise<Response> {
+async function deleteCleanupMonth(request: Request, env: HomeworkEnvironment): Promise<Response> {
   requireMutationSource(request);
   await requireAdmin(request, env);
   const body = await readJsonObject(request);
@@ -1692,9 +1826,8 @@ async function deleteCleanupMonth(request: Request, env: Env): Promise<Response>
 
 export async function handleRequest(
   request: Request,
-  environment: HomeworkEnvironment,
+  env: HomeworkEnvironment,
 ): Promise<Response> {
-  const env = environment as Env;
     try {
       const url = new URL(request.url);
       if (request.method === "GET" && url.pathname === "/api/health") {
@@ -1838,6 +1971,22 @@ export async function handleRequest(
       if (request.method === "DELETE" && attachmentUploadMatch) {
         return await discardAttachment(request, env, attachmentUploadMatch[1]);
       }
+      // 品牌落地页:读公开(登录页未登录),写仅管理员。
+      if (request.method === "GET" && url.pathname === "/api/brand-landing") {
+        return await readBrandLanding(request, env);
+      }
+      if (request.method === "GET" && url.pathname === "/api/brand-landing/image") {
+        return await readBrandLandingImage(request, env);
+      }
+      if (request.method === "PUT" && url.pathname === "/api/admin/brand-landing") {
+        return await updateBrandLanding(request, env);
+      }
+      if (request.method === "POST" && url.pathname === "/api/admin/brand-landing/image") {
+        return await uploadBrandImage(request, env);
+      }
+      if (request.method === "DELETE" && url.pathname === "/api/admin/brand-landing/image") {
+        return await removeBrandImage(request, env);
+      }
       const attachmentLinksMatch = url.pathname.match(
         /^\/api\/assignments\/(\d+)\/attachment-links$/,
       );
@@ -1909,30 +2058,9 @@ export async function handleRequest(
       if (request.method === "GET" && submissionThumbnailMatch) {
         return await readSubmissionThumbnailByMetadataId(request, env, submissionThumbnailMatch[1]);
       }
-      if (url.pathname.startsWith("/api/")) {
-        throw new ApiError(404, "接口不存在");
-      }
-      return env.ASSETS.fetch(request);
+      // 静态资源由 CloudBase hosting 直接服务,函数只处理 /api。
+      throw new ApiError(404, "接口不存在");
     } catch (error) {
       return errorResponse(error);
     }
 }
-
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    return handleRequest(request, env);
-  },
-  scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
-    ctx.waitUntil((async () => {
-      await expireSubmissionDrafts(env.DB, Date.now(), 200);
-      const expiredAttachmentKeys = await sweepExpiredAttachments(env.DB, Date.now());
-      if (expiredAttachmentKeys.length > 0) {
-        await queueImageDeletionKeys(env.DB, expiredAttachmentKeys);
-      }
-      await flushImageDeletionQueue(env);
-    })().catch((error) => {
-      console.error("Scheduled image deletion queue flush failed", error);
-      throw error;
-    }));
-  },
-} satisfies ExportedHandler<Env>;

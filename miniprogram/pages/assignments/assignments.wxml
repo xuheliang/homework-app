@@ -21,7 +21,7 @@
       </view>
       <view class="content">{{item.content}}</view>
       <view class="meta"><text>截止 {{item.dueText}}</text><text>{{item.questions.length || 0}} 道简答题</text></view>
-      <view class="feedback" wx:if="{{item.submission && item.submission.feedback}}">老师已有批注{{item.feedbackStale ? ' · 针对上一次提交' : ''}}</view>
+      <view class="feedback" wx:if="{{item.submission && item.submission.feedback}}">邹邹已有批注{{item.feedbackStale ? ' · 针对上一次提交' : ''}}</view>
     </view>
   </view>
 </view>

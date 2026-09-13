@@ -6,6 +6,7 @@
     "pages/login/login",
     "pages/assignment-detail/assignment-detail",
     "pages/reset-password/reset-password",
+    "pages/brand/brand",
     "pages/admin/home/home",
     "pages/admin/students/students",
     "pages/admin/profile/profile",
@@ -13,7 +14,8 @@
     "pages/admin/compose/compose",
     "pages/admin/status/status",
     "pages/admin/review/review",
-    "pages/admin/cleanup/cleanup"
+    "pages/admin/cleanup/cleanup",
+    "pages/admin/brand/brand"
   ],
   "window": {
     "navigationBarTitleText": "邹邹作业栏",

@@ -67,7 +67,10 @@ function responseHeaders(source: Headers): Record<string, string> {
 
 function isBinaryResponse(response: Response): boolean {
   const type = response.headers.get("content-type")?.toLowerCase() ?? "";
-  return type.startsWith("image/") || type === "application/octet-stream";
+  // 非文本响应必须走 base64：PDF 等二进制若被 TextDecoder 当文本解码会损坏字节流，
+  // 客户端收到的就不是有效文件（历史上表现为“附件打开失败”，网关侧 curl 显示
+  // content-length 与 body 不符）。除图片/octet-stream 外，PDF 也要按二进制处理。
+  return type.startsWith("image/") || type === "application/octet-stream" || type === "application/pdf";
 }
 
 export function createGatewayHandler(core: CoreHandler) {

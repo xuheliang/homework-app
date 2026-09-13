@@ -17,14 +17,12 @@ describe("teacher classroom interface contract", () => {
     expect(appSource).toContain("/api/admin/student-imports/preview");
   });
 
-  it("exposes class targeting, question builder, feedback, and monthly cleanup", () => {
+  it("exposes class targeting, question builder, and monthly cleanup", () => {
     expect(document.querySelector("#assignment-class-targets")).toBeTruthy();
     expect(document.querySelector("#question-builder")).toBeTruthy();
     expect(document.querySelector("#add-question")).toBeTruthy();
     expect(document.querySelector('[data-tab="cleanup"]')).toBeTruthy();
     expect(document.querySelector("#cleanup-month")).toBeTruthy();
     expect(document.querySelector("#cleanup-preview")).toBeTruthy();
-    expect(appSource).toContain("/api/admin/submissions/");
-    expect(appSource).toContain("/feedback");
   });
 });

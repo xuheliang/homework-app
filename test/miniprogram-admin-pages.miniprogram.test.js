@@ -5,6 +5,7 @@ const require = createRequire(import.meta.url);
 
 function registerPage(relativePath, app, wxOverrides = {}) {
   let definition;
+  const storage = new Map(Object.entries(wxOverrides.__storage || {}));
   globalThis.Page = (value) => { definition = value; };
   globalThis.getApp = () => app;
   globalThis.wx = {
@@ -20,9 +21,13 @@ function registerPage(relativePath, app, wxOverrides = {}) {
     previewImage: vi.fn(),
     chooseMessageFile: vi.fn(),
     getFileSystemManager: vi.fn(),
+    getStorageSync: vi.fn((key) => storage.get(key)),
+    setStorageSync: vi.fn((key, value) => storage.set(key, value)),
+    removeStorageSync: vi.fn((key) => storage.delete(key)),
     request: vi.fn(),
     ...wxOverrides,
   };
+  delete globalThis.wx.__storage;
   const path = require.resolve(`../miniprogram/pages/${relativePath}`);
   delete require.cache[path];
   require(path);
@@ -575,6 +580,51 @@ describe("admin assignment pages", () => {
         excludeStudentIds: [11],
       },
     }));
+    expect(globalThis.wx.removeStorageSync).toHaveBeenCalledWith("homework_compose_draft_v1");
+  });
+
+  it("saves and restores an in-progress compose draft", async () => {
+    const api = classRouterApi();
+    const page = registerPage("admin/compose/compose.js", {
+      globalData: { api, session: adminSession() },
+    });
+    await page.load();
+
+    page.onContentInput({ detail: { value: "半成品作业" } });
+    page.onDueDate({ detail: { value: "2026-09-18" } });
+    page.onDueTime({ detail: { value: "19:30" } });
+    page.addQuestion();
+    page.onQuestionInput({ currentTarget: { dataset: { index: 0 } }, detail: { value: "写一句感想" } });
+    page.toggleClass({ currentTarget: { dataset: { id: 1 } } });
+    page.toggleStudent({ currentTarget: { dataset: { id: 12 } } });
+
+    expect(globalThis.wx.setStorageSync).toHaveBeenLastCalledWith(
+      "homework_compose_draft_v1",
+      expect.objectContaining({
+        content: "半成品作业",
+        dueDate: "2026-09-18",
+        dueTime: "19:30",
+        selectedClassIds: [1],
+        checkedStudentIds: [11, 12],
+        questions: [{ prompt: "写一句感想", required: true, maxChars: 200 }],
+      }),
+    );
+
+    const savedDraft = globalThis.wx.getStorageSync("homework_compose_draft_v1");
+    const restored = registerPage("admin/compose/compose.js", {
+      globalData: { api, session: adminSession() },
+    }, { __storage: { homework_compose_draft_v1: savedDraft } });
+    await restored.load();
+
+    expect(restored.data.content).toBe("半成品作业");
+    expect(restored.data.dueDate).toBe("2026-09-18");
+    expect(restored.data.dueTime).toBe("19:30");
+    expect(restored.data.questions).toEqual([{ prompt: "写一句感想", required: true, maxChars: 200 }]);
+    expect(restored.data.selectedClassIds).toEqual([1]);
+    expect(restored.data.classes.find((item) => item.id === 1).selected).toBe(true);
+    expect(restored.data.students.filter((student) => student.checked).map((student) => student.id))
+      .toEqual([11, 12]);
+    expect(restored.data.targetCount).toBe(2);
   });
 
   it("uploads attachments on pick and publishes with their upload keys", async () => {
@@ -668,6 +718,36 @@ describe("admin assignment pages", () => {
     });
     await page.submit();
     expect(page.data.error).toBe("有附件上传失败，请删除后重试");
+  });
+
+  it("dedupes the same file picked repeatedly within 3 seconds", async () => {
+    const api = classRouterApi({
+      "/api/admin/assignments": vi.fn(async () => ({ assignment: { id: 99 } })),
+    });
+    const readFile = vi.fn(({ success }) => success({ data: new Uint8Array([1, 2, 3]).buffer }));
+    const binaryRequest = vi.fn(({ success }) => success({ statusCode: 201, data: { attachment: {} } }));
+    // 同一个 PDF（name + size 完全一致）被连续选 3 次。
+    const chooseMessageFile = vi.fn(({ success }) => success({
+      tempFiles: [{ name: "阅读材料.pdf", path: "wxfile://tmp/a.pdf", size: 2000 }],
+    }));
+    const page = registerPage("admin/compose/compose.js", {
+      globalData: { api, session: adminSession(), apiBaseUrl: "https://api.example.com" },
+    }, {
+      chooseMessageFile,
+      getFileSystemManager: () => ({ readFile }),
+      request: binaryRequest,
+    });
+    await page.load();
+
+    page.chooseAttachmentPdf();
+    page.chooseAttachmentPdf();
+    page.chooseAttachmentPdf();
+    // 3 秒内同指纹只入队 1 行，只发起 1 次上传。
+    expect(page.data.attachments).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(page.data.attachments[0].status).toBe("done");
+    });
+    expect(binaryRequest).toHaveBeenCalledTimes(1);
   });
 
   it("refuses to publish without any target", async () => {
@@ -1024,13 +1104,17 @@ describe("admin cleanup and profile pages", () => {
     const api = cleanupApi();
     const confirm = vi.fn()
       .mockImplementationOnce(({ success }) => success({ confirm: true }))
-      .mockImplementationOnce(({ success }) => success({ confirm: true }));
+      .mockImplementationOnce(({ success }) => success({ confirm: true, content: "清空全部学生" }));
     const session = adminSession();
     const page = registerPage("admin/profile/profile.js", {
       globalData: { api, session },
     }, { showModal: confirm });
     page.onShow();
     await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(page.data.dangerPanelOpen).toBe(false);
+    page.toggleDangerPanel();
+    expect(page.data.dangerPanelOpen).toBe(true);
 
     await page.clearAllStudents();
     expect(confirm).toHaveBeenCalledTimes(2);
@@ -1043,6 +1127,23 @@ describe("admin cleanup and profile pages", () => {
     await page.logout();
     expect(session.clear).toHaveBeenCalled();
     expect(globalThis.wx.reLaunch).toHaveBeenLastCalledWith({ url: "/pages/login/login" });
+  });
+
+  it("does not clear all students when the typed confirmation is wrong", async () => {
+    const api = cleanupApi();
+    const confirm = vi.fn()
+      .mockImplementationOnce(({ success }) => success({ confirm: true }))
+      .mockImplementationOnce(({ success }) => success({ confirm: true, content: "删除学生" }));
+    const page = registerPage("admin/profile/profile.js", {
+      globalData: { api, session: adminSession() },
+    }, { showModal: confirm });
+
+    await page.clearAllStudents();
+
+    expect(page.data.error).toBe("请输入“清空全部学生”后再确认");
+    expect(api.request.mock.calls.filter(([options]) => (
+      options.path === "/api/admin/students" && options.method === "DELETE"
+    ))).toHaveLength(0);
   });
 
   it("changes the admin password from the profile page", async () => {

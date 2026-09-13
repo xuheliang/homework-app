@@ -1,0 +1,13 @@
+.section-card { margin-top: 24rpx; padding: 32rpx 30rpx 36rpx; }
+.hint { margin: 10rpx 0 8rpx; font-size: 25rpx; line-height: 1.6; }
+.switch-row { display: flex; align-items: center; justify-content: space-between; margin-top: 26rpx; padding: 20rpx 0; border-top: 1rpx solid rgba(8, 126, 164, .08); }
+.switch-label { font-size: 28rpx; font-weight: 600; color: #103845; }
+.field-label { margin: 28rpx 0 12rpx; font-size: 26rpx; font-weight: 600; color: #355c6a; }
+.text-area { width: auto; min-height: 180rpx; padding: 20rpx 26rpx; font-size: 28rpx; line-height: 1.7; }
+.brand-image { display: block; width: 100%; border-radius: 20rpx; }
+.image-actions { display: flex; gap: 20rpx; margin-top: 20rpx; }
+.action { flex: 1; min-height: 80rpx; font-size: 27rpx; }
+.danger-outline { border-color: #eccdd1; color: #be3f4b; }
+.save { margin-top: 36rpx; }
+.preview { margin-top: 18rpx; }
+.error { margin-top: 16rpx; font-size: 25rpx; }

@@ -13,20 +13,10 @@
 
 ## 本地导入
 
-1. 在项目根目录启动本地 API：
-
-   ```bash
-   npm install
-   npm run db:migrate:local
-   npx wrangler dev --port 8790 --var ADMIN_PASSWORD:你的本地测试密码
-   ```
-
-2. 打开微信开发者工具，选择“导入项目”，项目目录选择仓库根目录（包含 `project.config.json` 的目录）。
-3. 工程已配置“邹邹作业栏”的真实 AppID。微信开发者工具生成的 `project.private.config.json` 不要提交到 Git。
+1. 打开微信开发者工具，选择“导入项目”，项目目录选择仓库根目录（包含 `project.config.json` 的目录）。
+2. 工程已配置“邹邹作业栏”的真实 AppID。微信开发者工具生成的 `project.private.config.json` 不要提交到 Git。
+3. 小程序默认通过 [`config.js`](./config.js) 连接 CloudBase 正式 HTTPS 网关，本地不再有独立 API 服务（原 Cloudflare 本地入口已随 D1/KV 一并移除）；联调直接使用正式环境。
 4. 在“详情 → 本地设置”中，仅本地联调时勾选“不校验合法域名、web-view（业务域名）、TLS 版本以及 HTTPS 证书”。
-5. 如需连接本地 API，可临时把 [`config.js`](./config.js) 的 `apiBaseUrl` 改为 `http://localhost:8790`；提交代码前应恢复为正式 HTTPS 地址。
-
-如果开发者工具无法访问 `localhost`，把电脑局域网地址写入 `apiBaseUrl`，并确保手机与电脑在同一网络；这仍只适合本地调试。
 
 ## 正式环境配置
 

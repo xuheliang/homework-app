@@ -22,7 +22,7 @@ describe("submission UI helpers", () => {
 
   it("labels stale feedback and builds exact reminder/link requests", () => {
     expect(feedbackLabel({ reviewedVersion: 1 }, { version: 2 })).toBe("针对上一次提交");
-    expect(feedbackLabel({ reviewedVersion: 2 }, { version: 2 })).toBe("老师已批注");
+    expect(feedbackLabel({ reviewedVersion: 2 }, { version: 2 })).toBe("邹邹已批注");
     expect(reminderReadRequest({ assignmentId: 4, kind: "due_soon", sourceVersion: "v2" }))
       .toEqual({ assignmentId: 4, kind: "due_soon", sourceVersion: "v2" });
     expect(galleryLinkRequest(7, "thumbnail")).toBe("/api/submissions/7/image-links?kind=thumbnail");

@@ -1,0 +1,7 @@
+.brand-page { min-height: 100vh; padding: 48rpx 32rpx 60rpx; box-sizing: border-box; background: linear-gradient(155deg, #e8fbfc 0%, #f7fcfd 55%, #e9f5f8 100%); }
+.hero-card { overflow: hidden; }
+.hero-image { display: block; width: 100%; }
+.hero-text { padding: 34rpx 32rpx 38rpx; font-size: 30rpx; line-height: 1.8; color: #103845; white-space: pre-wrap; word-break: break-word; }
+.hero-text.with-image { border-top: 1rpx solid rgba(8, 126, 164, .1); }
+.state-note { margin-top: 30vh; text-align: center; color: #66838f; font-size: 27rpx; }
+.retry { margin: 28rpx auto 0; width: 260rpx; font-size: 27rpx; }

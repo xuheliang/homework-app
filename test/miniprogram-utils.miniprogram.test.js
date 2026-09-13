@@ -161,6 +161,49 @@ describe("mini program session and request utilities", () => {
     expect(runtime.request).toHaveBeenCalledTimes(2);
     expect(again).toBe("wxfile://usr/k1.png");
   });
+
+  it("re-downloads when a 0-byte bad cache is detected via statSync", async () => {
+    const runtime = fakeWx({ homework_session_token: "t".repeat(43) });
+    const writeFile = vi.fn(({ success }) => success());
+    const accessSync = vi.fn();
+    const statSync = vi.fn(() => ({ size: 0 }));
+    runtime.getFileSystemManager = vi.fn(() => ({ writeFile, accessSync, statSync }));
+    runtime.request.mockImplementation(({ success }) => success({
+      statusCode: 200,
+      data: new Uint8Array([5, 5]).buffer,
+      header: { "content-type": "image/png" },
+    }));
+    runtime.setStorageSync("imgcache_bad", "wxfile://usr/bad.png");
+    const session = createSessionStore(runtime);
+    const client = createApiClient({ wx: runtime, baseUrl: "https://api.example.com", session });
+
+    const result = await client.downloadImage({ path: "/api/submission-images/9/thumbnail", cacheKey: "bad" });
+
+    expect(statSync).toHaveBeenCalledWith("wxfile://usr/bad.png");
+    // 坏缓存清掉后会重新请求一次。
+    expect(runtime.request).toHaveBeenCalledTimes(1);
+    expect(result).toBe("wxfile://usr/bad.png");
+  });
+
+  it("rejects an empty download response and does not cache it", async () => {
+    const runtime = fakeWx({ homework_session_token: "t".repeat(43) });
+    const writeFile = vi.fn(({ success }) => success());
+    runtime.getFileSystemManager = vi.fn(() => ({ writeFile, accessSync: vi.fn(), statSync: vi.fn() }));
+    runtime.request.mockImplementation(({ success }) => success({
+      statusCode: 200,
+      data: new Uint8Array([]).buffer,
+      header: { "content-type": "application/pdf" },
+    }));
+    const session = createSessionStore(runtime);
+    const client = createApiClient({ wx: runtime, baseUrl: "https://api.example.com", session });
+
+    await expect(client.downloadFile({
+      path: "/api/attachments/6",
+      cacheKey: "attachment-6",
+      fileName: "材料.pdf",
+    })).rejects.toBeDefined();
+    expect(runtime.setStorageSync).not.toHaveBeenCalled();
+  });
 });
 
 describe("mini program assignment and form utilities", () => {

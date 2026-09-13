@@ -18,15 +18,28 @@
     <button class="button-primary save-password" loading="{{changing}}" disabled="{{changing}}" bindtap="changePassword">保存新密码</button>
   </view>
 
+  <view class="card section-card entry-row" bindtap="goBrandLanding">
+    <view class="entry-title">品牌展示页</view>
+    <view class="muted arrow">›</view>
+  </view>
+
   <view class="card section-card entry-row" bindtap="goCleanup">
     <view class="entry-title">数据清理</view>
     <view class="muted arrow">›</view>
   </view>
 
-  <view class="card section-card">
-    <view class="section-title danger-title">危险操作</view>
-    <view class="hint muted">清空学生会同时删除全部提交记录和图片，且不可恢复；清空前请先导出需要的资料。</view>
-    <button class="button-quiet danger-outline" loading="{{clearing}}" disabled="{{clearing}}" bindtap="clearAllStudents">清空全部学生</button>
+  <view class="card section-card danger-card">
+    <view class="entry-row" bindtap="toggleDangerPanel">
+      <view>
+        <view class="section-title danger-title">危险操作</view>
+        <view class="hint muted compact-hint">删除类操作需要展开后使用。</view>
+      </view>
+      <view class="muted arrow">{{dangerPanelOpen ? '⌃' : '›'}}</view>
+    </view>
+    <view wx:if="{{dangerPanelOpen}}" class="danger-panel">
+      <view class="hint muted">清空学生会同时删除全部提交记录和图片，且不可恢复；清空前请先导出需要的资料。</view>
+      <button class="button-quiet danger-outline" loading="{{clearing}}" disabled="{{clearing}}" bindtap="clearAllStudents">清空全部学生</button>
+    </view>
   </view>
 
   <view class="card section-card">

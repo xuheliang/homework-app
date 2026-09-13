@@ -337,11 +337,11 @@ describe("teacher assignment integration", () => {
     expect(template.indexOf("renderSubmittedPanel(assignment)")).toBeLessThan(template.indexOf("<form"));
   });
 
-  it("collects the photo comment in the teacher dialog payload", () => {
-    expect(appSource).toContain('name="imageComment"');
-    expect(appSource).toContain("feedback?.imageComment ?? \"\"");
-    expect(appSource).toContain("submission.images?.length ? `<label>图片批注");
-    expect(appSource).toContain("imageComment: form.elements.imageComment?.value ?? \"\"");
+  it("keeps the review dialog compact: answers only, no annotation form", () => {
+    expect(appSource).not.toContain("feedback-form");
+    expect(appSource).not.toContain('name="imageComment"');
+    expect(appSource).toContain("review-answer-list");
+    expect(appSource).toContain("（未作答）");
   });
 
   it("wires the status dialog through the existing modal controls", () => {

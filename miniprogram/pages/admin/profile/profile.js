@@ -8,6 +8,7 @@ Page({
     user: null,
     initial: "师",
     clearing: false,
+    dangerPanelOpen: false,
     currentPassword: "",
     newPassword: "",
     confirmation: "",
@@ -35,6 +36,14 @@ Page({
 
   goCleanup() {
     wx.navigateTo({ url: "/pages/admin/cleanup/cleanup" });
+  },
+
+  goBrandLanding() {
+    wx.navigateTo({ url: "/pages/admin/brand/brand" });
+  },
+
+  toggleDangerPanel() {
+    this.setData({ dangerPanelOpen: !this.data.dangerPanelOpen });
   },
 
   updateField(event) {
@@ -98,10 +107,18 @@ Page({
         if (!result.confirm) return;
         wx.showModal({
           title: "请再次确认：真的要清空全部学生？",
+          content: "请输入“清空全部学生”后再确认。",
+          editable: true,
+          placeholderText: "清空全部学生",
           confirmText: "确认清空",
           confirmColor: "#be3f4b",
           success: (again) => {
-            if (again.confirm) run();
+            if (!again.confirm) return;
+            if (String(again.content || "").trim() !== "清空全部学生") {
+              this.setData({ error: "请输入“清空全部学生”后再确认" });
+              return;
+            }
+            run();
           },
         });
       },

@@ -25,6 +25,13 @@
   </view>
 
   <view class="card section-card">
+    <view class="section-title">手动添加学生</view>
+    <textarea class="field names-input" placeholder="每行一个，或用逗号分隔&#10;zhangsan&#10;lisi" value="{{addNames}}" maxlength="2000" bindinput="onAddNamesInput" />
+    <view class="hint muted">支持中文、英文、数字、下划线和短横线，最多 100 人。</view>
+    <button class="button-primary" bindtap="addStudents">加入名单</button>
+  </view>
+
+  <view class="card section-card">
     <view class="section-title">学生目录</view>
     <input class="field input search-input" placeholder="搜索姓名或账号" value="{{query}}" bindinput="onQueryInput" />
     <view class="student-list">
@@ -54,15 +61,8 @@
           </view>
         </view>
       </view>
-      <empty-state wx:if="{{!loading && !visibleStudents.length}}" title="还没有学生" description="用下方表单或 Excel 名单导入添加学生" />
+      <empty-state wx:if="{{!loading && !visibleStudents.length}}" title="还没有学生" description="用上方表单或 Excel 名单导入添加学生" />
     </view>
-  </view>
-
-  <view class="card section-card">
-    <view class="section-title">手动添加学生</view>
-    <textarea class="field names-input" placeholder="每行一个，或用逗号分隔&#10;zhangsan&#10;lisi" value="{{addNames}}" maxlength="2000" bindinput="onAddNamesInput" />
-    <view class="hint muted">支持中文、英文、数字、下划线和短横线，最多 100 人。</view>
-    <button class="button-primary" bindtap="addStudents">加入名单</button>
   </view>
 
   <view class="card section-card import-entry" bindtap="goImport">

@@ -2,7 +2,7 @@ const { formatBeijingTime } = require("../../utils/assignments");
 const { ensureStudentSession } = require("../../utils/admin-guard");
 
 const labels = {
-  feedback_updated: "老师有新批注",
+  feedback_updated: "邹邹有新批注",
   due_soon: "即将截止",
   overdue: "作业已逾期",
   new_assignment: "新作业",

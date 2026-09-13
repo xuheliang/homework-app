@@ -10,6 +10,7 @@ const { buildMultipart } = require("../../../utils/images");
 const { formatBytes } = require("../../../utils/admin-format");
 
 const JSON_HEADER = { "content-type": "application/json" };
+const DRAFT_STORAGE_KEY = "homework_compose_draft_v1";
 const MAX_ATTACHMENTS = 9;
 const MAX_ATTACHMENT_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_PDF_BYTES = 10 * 1024 * 1024;
@@ -36,6 +37,67 @@ function requestBinary(wx, options) {
 
 function attachmentUploadKey() {
   return `attachment_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function readDraft() {
+  try {
+    return wx.getStorageSync(DRAFT_STORAGE_KEY) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeDraft(draft) {
+  try {
+    wx.setStorageSync(DRAFT_STORAGE_KEY, draft);
+  } catch (_) {
+    // 本地存储失败不阻断老师继续布置作业。
+  }
+}
+
+function removeDraft() {
+  try {
+    wx.removeStorageSync(DRAFT_STORAGE_KEY);
+  } catch (_) {
+    // 忽略本地草稿清理失败。
+  }
+}
+
+function normalizeDraftQuestions(questions) {
+  return (Array.isArray(questions) ? questions : []).slice(0, 20).map((question) => ({
+    prompt: String(question.prompt || ""),
+    required: question.required !== false,
+    maxChars: question.maxChars === undefined ? 200 : question.maxChars,
+  }));
+}
+
+function normalizeDraftAttachments(attachments) {
+  return (Array.isArray(attachments) ? attachments : [])
+    .filter((item) => item && item.status === "done" && item.uploadKey)
+    .slice(0, MAX_ATTACHMENTS)
+    .map((item) => ({
+      key: String(item.key || item.uploadKey),
+      fingerprint: String(item.fingerprint || item.uploadKey),
+      queuedAt: Number(item.queuedAt) || Date.now(),
+      uploadKey: String(item.uploadKey),
+      name: String(item.name || "附件"),
+      sizeText: String(item.sizeText || ""),
+      contentType: String(item.contentType || "application/octet-stream"),
+      kind: item.kind === "pdf" ? "pdf" : "image",
+      path: String(item.path || ""),
+      status: "done",
+      statusText: "已上传",
+    }));
+}
+
+function hasDraftContent(draft) {
+  return Boolean(
+    String(draft.content || "").trim()
+      || (draft.selectedClassIds || []).length
+      || (draft.checkedStudentIds || []).length
+      || normalizeDraftQuestions(draft.questions).some((question) => String(question.prompt || "").trim())
+      || normalizeDraftAttachments(draft.attachments).length,
+  );
 }
 
 Page({
@@ -67,21 +129,35 @@ Page({
     const { api } = getApp().globalData;
     this.setData({ loading: true, error: "" });
     try {
+      const draft = readDraft();
       const [classResult, studentResult] = await Promise.all([
         api.request({ path: "/api/admin/classes" }),
         api.request({ path: "/api/admin/students" }),
       ]);
       const classes = classResult.classes || [];
+      const classIds = new Set(classes.map((item) => item.id));
+      const selectedClassIds = Array.isArray(draft && draft.selectedClassIds)
+        ? draft.selectedClassIds.map(Number).filter((id) => classIds.has(id))
+        : [];
+      const checkedStudentIds = new Set(
+        Array.isArray(draft && draft.checkedStudentIds)
+          ? draft.checkedStudentIds.map(Number)
+          : [],
+      );
       const students = (studentResult.students || []).map((student) => ({
         ...student,
-        checked: false,
+        checked: checkedStudentIds.has(student.id),
       }));
       const evening = tomorrowEveningBeijing();
       this.setData({
-        classes: this.decorateClasses(classes, []),
+        content: draft && typeof draft.content === "string" ? draft.content : "",
+        classes: this.decorateClasses(classes, selectedClassIds),
+        selectedClassIds,
         students,
-        dueDate: evening.date,
-        dueTime: evening.time,
+        dueDate: draft && draft.dueDate ? String(draft.dueDate) : evening.date,
+        dueTime: draft && draft.dueTime ? String(draft.dueTime) : evening.time,
+        questions: normalizeDraftQuestions(draft && draft.questions),
+        attachments: normalizeDraftAttachments(draft && draft.attachments),
         loading: false,
       });
       this.rebuildGroups();
@@ -137,16 +213,35 @@ Page({
     });
   },
 
+  saveDraft() {
+    const { content, dueDate, dueTime, selectedClassIds, students, questions, attachments } = this.data;
+    const draft = {
+      savedAt: Date.now(),
+      content,
+      dueDate,
+      dueTime,
+      selectedClassIds,
+      checkedStudentIds: students.filter((student) => student.checked).map((student) => student.id),
+      questions: normalizeDraftQuestions(questions),
+      attachments: normalizeDraftAttachments(attachments),
+    };
+    if (hasDraftContent(draft)) writeDraft(draft);
+    else removeDraft();
+  },
+
   onContentInput(event) {
     this.setData({ content: event.detail.value, error: "" });
+    this.saveDraft();
   },
 
   onDueDate(event) {
     this.setData({ dueDate: event.detail.value });
+    this.saveDraft();
   },
 
   onDueTime(event) {
     this.setData({ dueTime: event.detail.value });
+    this.saveDraft();
   },
 
   toggleClass(event) {
@@ -167,6 +262,7 @@ Page({
       )),
     });
     this.rebuildGroups();
+    this.saveDraft();
   },
 
   toggleStudent(event) {
@@ -177,6 +273,7 @@ Page({
       )),
     });
     this.rebuildGroups();
+    this.saveDraft();
   },
 
   toggleAllStudents() {
@@ -185,6 +282,7 @@ Page({
       students: this.data.students.map((student) => ({ ...student, checked: !allChecked })),
     });
     this.rebuildGroups();
+    this.saveDraft();
   },
 
   addQuestion() {
@@ -196,11 +294,13 @@ Page({
       questions: [...this.data.questions, { prompt: "", required: true, maxChars: 200 }],
       error: "",
     });
+    this.saveDraft();
   },
 
   removeQuestion(event) {
     const index = Number(event.currentTarget.dataset.index);
     this.setData({ questions: this.data.questions.filter((_, position) => position !== index) });
+    this.saveDraft();
   },
 
   onQuestionInput(event) {
@@ -211,6 +311,7 @@ Page({
       )),
       error: "",
     });
+    this.saveDraft();
   },
 
   onMaxCharsInput(event) {
@@ -221,6 +322,7 @@ Page({
       )),
       error: "",
     });
+    this.saveDraft();
   },
 
   onRequiredChange(event) {
@@ -230,6 +332,7 @@ Page({
         position === index ? { ...question, required: event.detail.value } : question
       )),
     });
+    this.saveDraft();
   },
 
   chooseAttachmentImage() {
@@ -296,8 +399,17 @@ Page({
 
   // 选中即上传到暂存区，发布时随 attachmentUploadKeys 一起认领。
   queueAttachment(item) {
+    // 防手抖/弱网重选：同一文件 3 秒内已在列表中就跳过，避免重复上传产生孤儿对象与多余函数调用。
+    const fingerprint = `${item.name}::${item.size}`;
+    const now = Date.now();
+    const duplicate = this.data.attachments.some((entry) => (
+      entry.fingerprint === fingerprint && now - entry.queuedAt < 3000
+    ));
+    if (duplicate) return;
     const entry = {
-      key: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      key: `${now}_${Math.random().toString(36).slice(2, 8)}`,
+      fingerprint,
+      queuedAt: now,
       uploadKey: attachmentUploadKey(),
       name: item.name,
       sizeText: formatBytes(item.size),
@@ -308,6 +420,7 @@ Page({
       statusText: "上传中…",
     };
     this.setData({ attachments: [...this.data.attachments, entry], error: "" });
+    this.saveDraft();
     this.uploadAttachment(entry);
   },
 
@@ -338,9 +451,11 @@ Page({
       // 教师可能在上传途中删掉了这一行
       if (!this.data.attachments.some((item) => item.key === entry.key)) return;
       patch({ status: "done", statusText: "已上传" });
+      this.saveDraft();
     } catch (error) {
       if (!this.data.attachments.some((item) => item.key === entry.key)) return;
       patch({ status: "error", statusText: error.message || "上传失败，可删除后重试" });
+      this.saveDraft();
     }
   },
 
@@ -348,6 +463,7 @@ Page({
     const key = String(event.currentTarget.dataset.key);
     const entry = this.data.attachments.find((item) => item.key === key);
     this.setData({ attachments: this.data.attachments.filter((item) => item.key !== key) });
+    this.saveDraft();
     if (entry && entry.status === "done") {
       try {
         await getApp().globalData.api.request({
@@ -411,6 +527,7 @@ Page({
         header: JSON_HEADER,
       });
       wx.showToast({ icon: "success", title: "作业已发布" });
+      removeDraft();
       setTimeout(() => wx.navigateBack(), 700);
     } catch (error) {
       this.setData({ submitting: false, error: error.message });

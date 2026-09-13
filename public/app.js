@@ -758,7 +758,7 @@ function renderQuestionAnswers(assignment) {
       <label class="question-answer">
         <span>${index + 1}. ${escapeHtml(question.prompt)} ${question.required ? '<em class="required-mark">必答</em>' : '<small>选答</small>'}</span>
         <textarea name="answer-${question.id}" data-question-id="${question.id}" maxlength="${question.maxChars}" ${question.required ? "required" : ""} placeholder="最多 ${question.maxChars} 个字符">${escapeHtml(answerByQuestion(assignment.submission, question.id))}</textarea>
-        ${comments.get(Number(question.id)) ? `<span class="question-feedback">老师：${escapeHtml(comments.get(Number(question.id)))}</span>` : ""}
+        ${comments.get(Number(question.id)) ? `<span class="question-feedback">邹邹：${escapeHtml(comments.get(Number(question.id)))}</span>` : ""}
       </label>
     `).join("")}
   </section>`;
@@ -1050,31 +1050,18 @@ function renderStatusGallery(student) {
   `;
 }
 
+// 批阅弹窗对齐小程序的紧凑风格：只展示答案，批注输入框已移除。
+// 已保存的批注仍在数据里，不展示也不删除；后续若要批改，可换小程序端或恢复此入口。
 function renderStatusAnswers(assignment, student) {
   const submission = student.submission;
   if (!submission) return "";
   const answers = new Map((submission.answers ?? []).map((item) => [Number(item.questionId), item.answer]));
-  const feedback = submission.feedback;
-  const comments = new Map((feedback?.questionComments ?? []).map((item) => [Number(item.questionId), item.comment]));
-  return `<form class="feedback-form" data-submission-id="${submission.id}" data-version="${submission.version}">
-    ${submission.images?.length ? `<label>图片批注
-      <textarea name="imageComment" maxlength="2000" placeholder="可选，针对本次作业照片。">${escapeHtml(feedback?.imageComment ?? "")}</textarea>
-    </label>` : ""}
-    ${assignment.questions?.length ? `<div class="review-answer-list">${assignment.questions.map((question, index) => `
-      <div class="review-answer">
-        <p><b>${index + 1}. ${escapeHtml(question.prompt)}</b></p>
-        <blockquote>${escapeHtml(answers.get(Number(question.id)) || "（未作答）")}</blockquote>
-        <label>本题批注
-          <textarea name="question-comment-${question.id}" data-question-id="${question.id}" maxlength="2000" placeholder="可选">${escapeHtml(comments.get(Number(question.id)) ?? "")}</textarea>
-        </label>
-      </div>
-    `).join("")}</div>` : ""}
-    <label>老师总评
-      <textarea name="overallComment" maxlength="2000" placeholder="可选，例如：步骤完整，请注意书写。">${escapeHtml(feedback?.overallComment ?? "")}</textarea>
-    </label>
-    ${feedback?.isStale ? '<p class="feedback-warning">学生已重新提交，当前显示的是上一版本批注；保存前请重新核对。</p>' : ""}
-    <button class="button compact-button save-feedback" type="submit">保存批注</button>
-  </form>`;
+  return assignment.questions?.length ? `<div class="review-answer-list">${assignment.questions.map((question, index) => `
+    <div class="review-answer">
+      <p><b>${index + 1}. ${escapeHtml(question.prompt)}</b></p>
+      <blockquote>${escapeHtml(answers.get(Number(question.id)) || "（未作答）")}</blockquote>
+    </div>
+  `).join("")}</div>` : "";
 }
 
 // 批阅弹窗的统计筛选（对齐小程序端：点「全部/已交/未交」过滤学生列表）。
@@ -1098,7 +1085,6 @@ function statusStudentsHtml(result, filter) {
 
 function bindStatusStudentInteractions() {
   const content = $("#dialog-content");
-  $$(".feedback-form", content).forEach((form) => form.addEventListener("submit", saveTeacherFeedback));
   loadVisibleGalleryThumbnails(content);
 }
 
@@ -1146,40 +1132,6 @@ async function openStatus(id) {
     if (isAdminScopeResponseCurrent(authEpoch, ticket) && dialog.open) {
       $("#dialog-content").innerHTML = `<div class="empty-note">${escapeHtml(error.message)}</div>`;
     }
-  }
-}
-
-async function saveTeacherFeedback(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const button = $("button[type=submit]", form);
-  const questionComments = $$("[data-question-id]", form).map((input) => ({
-    questionId: Number(input.dataset.questionId),
-    comment: input.value,
-  }));
-  setBusy(button, true);
-  try {
-    await api(`/api/admin/submissions/${form.dataset.submissionId}/feedback`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        expectedVersion: Number(form.dataset.version),
-        overallComment: form.elements.overallComment.value,
-        imageComment: form.elements.imageComment?.value ?? "",
-        questionComments,
-      }),
-    });
-    toast("批注已保存，学生会收到提醒");
-    const assignmentId = Number($("#status-dialog").dataset.assignmentId);
-    if (Number.isInteger(assignmentId)) await openStatus(assignmentId);
-  } catch (error) {
-    toast(error.message, true);
-    if (error.status === 409) {
-      const assignmentId = Number($("#status-dialog").dataset.assignmentId);
-      if (Number.isInteger(assignmentId)) await openStatus(assignmentId);
-    }
-  } finally {
-    if (form.isConnected) setBusy(button, false);
   }
 }
 
@@ -1356,7 +1308,7 @@ function reminderCopy(reminder) {
     new_assignment: ["新作业", "老师发布了一项新任务"],
     due_soon: ["即将截止", "作业将在 24 小时内截止"],
     overdue: ["需要补交", "作业已经到期，仍可补交"],
-    feedback_updated: ["老师已批注", "查看老师最新批注"],
+    feedback_updated: ["邹邹已批注", "查看邹邹最新批注"],
   }[reminder.kind] ?? ["作业提醒", "查看任务详情"];
 }
 
@@ -1693,8 +1645,16 @@ $("#attachment-input").addEventListener("change", (event) => {
       toast(file.type === "application/pdf" ? "PDF 不能超过 10 MiB" : "图片不能超过 8 MiB", true);
       continue;
     }
+    // 防手抖/弱网重选：同一文件 3 秒内已在列表中就跳过，避免重复上传产生孤儿对象与多余函数调用。
+    const fingerprint = `${file.name}::${file.size}`;
+    const now = Date.now();
+    if (composeAttachments.some((item) => item.fingerprint === fingerprint && now - item.queuedAt < 3000)) {
+      continue;
+    }
     const item = {
-      key: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      key: `${now}_${Math.random().toString(36).slice(2, 8)}`,
+      fingerprint,
+      queuedAt: now,
       uploadKey: composeUploadKey(),
       file,
       status: "uploading",

@@ -47,14 +47,14 @@
         <view class="prompt"><text class="required" wx:if="{{item.required}}">必答</text>{{index + 1}}. {{item.prompt}}</view>
         <textarea class="answer" maxlength="{{item.maxChars}}" placeholder="在这里填写答案" value="{{answers[item.id]}}" data-id="{{item.id}}" bindinput="updateAnswer"></textarea>
         <view class="limit">最多 {{item.maxChars}} 字</view>
-        <view class="question-comment" wx:if="{{item.feedbackComment}}">老师：{{item.feedbackComment}}</view>
+        <view class="question-comment" wx:if="{{item.feedbackComment}}">邹邹：{{item.feedbackComment}}</view>
       </view>
     </view>
 
     <button class="button-primary submit" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submitAssignment">{{assignment.submission ? '重新提交整份作业' : '确认提交作业'}}</button>
 
     <view class="card work-card feedback-card" wx:if="{{overallComment}}">
-      <view class="feedback-title">老师批注 <text wx:if="{{feedbackStale}}">· 针对上一次提交</text></view>
+      <view class="feedback-title">邹邹批注 <text wx:if="{{feedbackStale}}">· 针对上一次提交</text></view>
       <view class="feedback-text">{{overallComment}}</view>
     </view>
   </block>

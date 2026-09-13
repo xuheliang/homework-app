@@ -2,8 +2,7 @@
   <view class="aura aura-one"></view><view class="aura aura-two"></view>
   <view class="brand">
     <image class="logo" src="/assets/logo.png" mode="aspectFill"></image>
-    <view class="eyebrow">老师学生通用</view>
-    <view class="brand-name">邹邹作业栏</view>
+    <view class="brand-name {{brandEnabled ? 'brand-tappable' : ''}}" bindtap="openBrandLanding"><text class="brand-star">✦</text><text class="brand-hl">邹邹</text><text>作业栏</text><text class="brand-star">✦</text></view>
     <view class="brand-note">看作业、交图片、收批注，一处完成</view>
   </view>
   <view class="login-card card">
