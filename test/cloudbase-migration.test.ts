@@ -12,6 +12,7 @@ import widenPositionSql from "../cloudbase/migrations/20260912000000_widen_image
 import attachmentsSql from "../cloudbase/migrations/20260913000000_assignment_attachments.sql?raw";
 import assignmentRetargetSql from "../cloudbase/migrations/20260915000000_assignment_retarget.sql?raw";
 import publishedAssignmentEditSql from "../cloudbase/migrations/20260916000000_published_assignment_edit.sql?raw";
+import publishedAssignmentDispatcherFixSql from "../cloudbase/migrations/20260917000000_fix_published_edit_dispatcher.sql?raw";
 
 describe("CloudBase PostgreSQL migration", () => {
   it("creates the complete homework schema", () => {
@@ -380,6 +381,8 @@ describe("CloudBase published assignment edit migration", () => {
     expect(publishedAssignmentEditSql).toMatch(
       /GRANT EXECUTE ON FUNCTION homework_assignment_edit_operation\(TEXT, JSONB\) TO service_role/i,
     );
+    expect(publishedAssignmentEditSql).toContain("SELECT rpc_secret INTO v_expected_secret");
+    expect(publishedAssignmentEditSql).toContain("'list_classes'");
   });
 
   it("edits only existing questions and updates attachments transactionally", () => {
@@ -392,5 +395,20 @@ describe("CloudBase published assignment edit migration", () => {
     expect(publishedAssignmentEditSql).toContain("att.expires_at > v_now");
     expect(publishedAssignmentEditSql).toContain("v_total_count > 9");
     expect(publishedAssignmentEditSql).toContain("v_total_bytes > 41943040");
+  });
+});
+
+describe("CloudBase published assignment edit dispatcher hotfix", () => {
+  it("restores the secured dispatcher runtime config lookup and operation routes", () => {
+    expect(publishedAssignmentDispatcherFixSql).toMatch(
+      /DROP FUNCTION IF EXISTS homework_operation\(TEXT, JSONB, TEXT\)/i,
+    );
+    expect(publishedAssignmentDispatcherFixSql).toMatch(/CREATE OR REPLACE FUNCTION homework_operation/i);
+    expect(publishedAssignmentDispatcherFixSql).toContain("SELECT rpc_secret INTO v_expected_secret");
+    expect(publishedAssignmentDispatcherFixSql).toContain("WHERE id = 1");
+    expect(publishedAssignmentDispatcherFixSql).toContain("'update_assignment'");
+    expect(publishedAssignmentDispatcherFixSql).toContain("'list_classes'");
+    expect(publishedAssignmentDispatcherFixSql).toContain("'get_brand_landing'");
+    expect(publishedAssignmentDispatcherFixSql).not.toContain("SELECT value INTO v_expected_secret");
   });
 });

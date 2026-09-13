@@ -165,8 +165,8 @@ GRANT EXECUTE ON FUNCTION homework_assignment_edit_operation(TEXT, JSONB) TO ser
 
 CREATE OR REPLACE FUNCTION homework_operation(
   p_operation TEXT,
-  p_payload JSONB DEFAULT '{}'::jsonb,
-  p_secret TEXT DEFAULT NULL
+  p_payload JSONB,
+  p_secret TEXT
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -177,14 +177,15 @@ DECLARE
   v_expected_secret TEXT;
   v_result JSONB;
 BEGIN
-  SELECT value INTO v_expected_secret
+  SELECT rpc_secret INTO v_expected_secret
   FROM homework_runtime_config
-  WHERE key = 'rpc_secret';
+  WHERE id = 1;
 
   IF v_expected_secret IS NULL
+     OR char_length(v_expected_secret) < 32
      OR p_secret IS NULL
-     OR p_secret <> v_expected_secret THEN
-    RAISE EXCEPTION 'INVALID_RPC_SECRET';
+     OR p_secret IS DISTINCT FROM v_expected_secret THEN
+    RAISE EXCEPTION 'INVALID_RPC_SECRET' USING ERRCODE = '42501';
   END IF;
 
   IF p_operation IN (
@@ -213,6 +214,7 @@ BEGIN
   ) THEN
     v_result := public.homework_submission_draft_operation(p_operation, p_payload);
   ELSIF p_operation IN (
+    'list_classes',
     'delete_student',
     'clear_students',
     'discard_referenced_queued_image_keys',
