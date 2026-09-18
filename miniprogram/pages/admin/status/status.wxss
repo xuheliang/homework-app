@@ -25,6 +25,7 @@
 .chevron.up { transform: rotate(180deg); }
 
 .submission-preview { margin-top: 20rpx; padding-top: 18rpx; border-top: 1rpx solid #e7f1f3; }
+.preview-loading { padding: 8rpx 0 4rpx; font-size: 23rpx; }
 .preview-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10rpx; }
 .preview-image { width: 100%; height: 140rpx; border-radius: 12rpx; background: #eef6f8; }
 .preview-answer { margin-top: 14rpx; }

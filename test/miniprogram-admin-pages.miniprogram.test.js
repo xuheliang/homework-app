@@ -940,13 +940,15 @@ describe("admin submission status and review pages", () => {
 
     expect(page.data.students[0]).toEqual(expect.objectContaining({
       hasSubmission: true,
-      expanded: true,
+      expanded: false,
       submittedText: "09月11日 12:00 · 迟交 · 第 2 次",
       classLabel: "一班",
     }));
     expect(page.data.students[0].answersDisplay).toEqual([
       { id: 31, prompt: "怎么想的？", answer: "列方程" },
     ]);
+    expect(page.data.students[0].thumbnails).toEqual([]);
+    await page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
     expect(page.data.students[0].thumbnails).toEqual([
       "wxfile://apisubmissionimages51thumbnail.jpg",
       "https://signed.example/52.jpg",
@@ -957,11 +959,11 @@ describe("admin submission status and review pages", () => {
       classLabel: "发布时未分班",
     }));
 
-    page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
+    await page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
     expect(page.data.students[0].expanded).toBe(false);
-    page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
+    await page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
     expect(page.data.students[0].expanded).toBe(true);
-    page.toggleExpand({ currentTarget: { dataset: { id: 12 } } });
+    await page.toggleExpand({ currentTarget: { dataset: { id: 12 } } });
     expect(page.data.students[1].expanded).toBe(false);
 
     page.changeFilter({ currentTarget: { dataset: { filter: "submitted" } } });
@@ -1050,12 +1052,13 @@ describe("admin submission status and review pages", () => {
     });
     page.onLoad({ id: "21" });
     await page.load();
+    await page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
 
     expect(page.data.students[0].thumbnails).toEqual(["wxfile://apisubmissionimages53thumbnail.jpg"]);
     expect(page.data.students[0].expanded).toBe(true);
   });
 
-  it("downloads thumbnails across students with one global concurrency pool", async () => {
+  it("loads thumbnails only for the expanded student", async () => {
     const payload = statusPayload();
     payload.students = [
       {
@@ -1096,15 +1099,18 @@ describe("admin submission status and review pages", () => {
     });
     page.onLoad({ id: "21" });
     await page.load();
+    expect(api.downloadImage).not.toHaveBeenCalled();
+    await page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
 
-    // 旧的逐学生串行（每学生 3 并发）峰值最多 3；全局池应超过 3 且不超过 6。
-    expect(peak).toBeGreaterThan(3);
-    expect(peak).toBeLessThanOrEqual(6);
+    expect(peak).toBeGreaterThan(0);
+    expect(peak).toBeLessThanOrEqual(3);
     expect(page.data.students[0].thumbnails).toHaveLength(6);
-    expect(page.data.students[1].thumbnails).toHaveLength(6);
+    expect(page.data.students[1].thumbnails).toHaveLength(0);
     // 完成顺序可能乱序，但展示必须按 position 还原。
     expect(page.data.students[0].thumbnails[0]).toBe("wxfile://apisubmissionimages410thumbnail.jpg");
     expect(page.data.students[0].thumbnails[5]).toBe("wxfile://apisubmissionimages415thumbnail.jpg");
+    await page.toggleExpand({ currentTarget: { dataset: { id: 12 } } });
+    expect(page.data.students[1].thumbnails).toHaveLength(6);
   });
 
   it("reloads the review after an optimistic versioning conflict", async () => {

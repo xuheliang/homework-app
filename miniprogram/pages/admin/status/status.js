@@ -46,12 +46,15 @@ Page({
         return {
           ...student,
           hasSubmission: Boolean(submission),
-          expanded: Boolean(submission),
+          // 缩略图按需加载：整班预取会让后面的学生长时间排队，也会占满 wx.request 配额。
+          expanded: false,
+          thumbnails: [],
+          previewsLoaded: false,
+          previewsLoading: false,
           submittedText: submission
             ? `${formatBeijingTime(submission.submittedAt)} · ${submission.isLate ? "迟交" : "按时"} · 第 ${submission.version} 次`
             : "",
           classLabel: student.className || "发布时未分班",
-          thumbnails: [],
           answersDisplay: submission
             ? questions.map((question) => ({
                 id: question.id,
@@ -71,70 +74,48 @@ Page({
         loading: false,
       });
       this.applyFilter();
-      await this.loadSubmissionPreviews(students);
     } catch (error) {
       this.setData({ loading: false, error: error.message });
     }
   },
 
-  async loadSubmissionPreviews(students) {
+  async loadSubmissionPreviews(student) {
+    if (!student || !student.hasSubmission || student.previewsLoaded || student.previewsLoading) return;
     const { api } = getApp().globalData;
-    const submitted = students.filter((item) => item.hasSubmission);
-    // 先小并发取各学生的签名链接（轻量 JSON 请求），再把全部图片放进一个全局并发池
-    // 下载。微信 wx.request 并发上限为 10：学生间串行时全班（如 50 人 × 12 张）要按
-    // 学生数逐个排队，全局池 6 路下载 + 4 路取链，总量仍在限额内，但整体耗时约降为
-    // 原来的 1/5，且每个学生下完即刷新该行，首屏几秒内出图。
-    const linkLists = await mapWithConcurrency(submitted, 4, async (student) => {
-      try {
-        const result = await api.request({
-          path: `/api/submissions/${student.submission.id}/image-links?kind=thumbnail`,
-        });
-        return result.images || [];
-      } catch (_) {
-        return [];
-      }
-    });
-    const tasks = [];
-    const remaining = new Map();
-    linkLists.forEach((images, index) => {
-      const student = submitted[index];
-      remaining.set(student.submission.id, images.length);
-      images.forEach((item) => tasks.push({ student, item }));
-    });
-    // 单张失败只丢弃该张；下齐一个学生就刷新该行，按 position 恢复图片顺序。
-    const collected = new Map(submitted.map((student) => [student.submission.id, []]));
-    const finishStudent = (student) => {
-      student.thumbnails = collected.get(student.submission.id)
-        .sort((first, second) => first.position - second.position)
-        .map((entry) => entry.url);
-      this.setData({ students: [...students] });
-      this.applyFilter();
-    };
-    submitted.forEach((student) => {
-      if (remaining.get(student.submission.id) === 0) finishStudent(student);
-    });
-    await mapWithConcurrency(tasks, 6, async ({ student, item }) => {
-      let url = String(item.url || "");
-      if (url.startsWith("/api/")) {
+    student.previewsLoading = true;
+    this.setData({ students: [...this.data.students] });
+    this.applyFilter();
+    try {
+      const result = await api.request({
+        path: `/api/submissions/${student.submission.id}/image-links?kind=thumbnail`,
+      });
+      const images = await mapWithConcurrency(result.images || [], 3, async (item) => {
+        if (!String(item.url || "").startsWith("/api/")) return item;
         try {
-          url = await api.downloadImage({
-            path: url,
+          const url = await api.downloadImage({
+            path: item.url,
             cacheKey: `submission-${student.submission.id}-${item.imageId}-thumbnail`,
           });
+          return { ...item, url };
         } catch (_) {
-          url = "";
+          return { ...item, url: "" };
         }
-      }
-      if (url) {
-        collected.get(student.submission.id).push({ position: item.position, url });
-      }
-      const left = remaining.get(student.submission.id) - 1;
-      remaining.set(student.submission.id, left);
-      if (left === 0) finishStudent(student);
-    });
+      });
+      student.thumbnails = images
+        .filter((item) => item.url)
+        .sort((first, second) => first.position - second.position)
+        .map((item) => item.url);
+    } catch (_) {
+      student.thumbnails = [];
+    } finally {
+      student.previewsLoading = false;
+      student.previewsLoaded = true;
+      this.setData({ students: [...this.data.students] });
+      this.applyFilter();
+    }
   },
 
-  toggleExpand(event) {
+  async toggleExpand(event) {
     const studentId = Number(event.currentTarget.dataset.id);
     const students = this.data.students.map((student) => (
       student.id === studentId && student.hasSubmission
@@ -143,6 +124,8 @@ Page({
     ));
     this.setData({ students });
     this.applyFilter();
+    const student = students.find((item) => item.id === studentId);
+    if (student && student.expanded) await this.loadSubmissionPreviews(student);
   },
 
   previewThumb(event) {
