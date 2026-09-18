@@ -937,18 +937,17 @@ describe("admin submission status and review pages", () => {
     });
     page.onLoad({ id: "21" });
     await page.load();
+    await page.previewLoadPromise;
 
     expect(page.data.students[0]).toEqual(expect.objectContaining({
       hasSubmission: true,
-      expanded: false,
+      expanded: true,
       submittedText: "09月11日 12:00 · 迟交 · 第 2 次",
       classLabel: "一班",
     }));
     expect(page.data.students[0].answersDisplay).toEqual([
       { id: 31, prompt: "怎么想的？", answer: "列方程" },
     ]);
-    expect(page.data.students[0].thumbnails).toEqual([]);
-    await page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
     expect(page.data.students[0].thumbnails).toEqual([
       "wxfile://apisubmissionimages51thumbnail.jpg",
       "https://signed.example/52.jpg",
@@ -1052,22 +1051,42 @@ describe("admin submission status and review pages", () => {
     });
     page.onLoad({ id: "21" });
     await page.load();
-    await page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
+    await page.previewLoadPromise;
 
     expect(page.data.students[0].thumbnails).toEqual(["wxfile://apisubmissionimages53thumbnail.jpg"]);
     expect(page.data.students[0].expanded).toBe(true);
   });
 
-  it("loads thumbnails only for the expanded student", async () => {
+  it("streams thumbnails for all students with bounded concurrency", async () => {
     const payload = statusPayload();
+    const imageMetasOf = (submissionId) => Array.from({ length: 6 }, (_, index) => ({
+      id: submissionId * 10 + index,
+      position: index,
+    }));
     payload.students = [
       {
         id: 11, name: "张三", className: null, status: "submitted",
-        submission: { id: 41, submittedAt: Date.UTC(2026, 8, 11, 4), isLate: false, version: 1, images: [], answers: [], feedback: null },
+        submission: {
+          id: 41,
+          submittedAt: Date.UTC(2026, 8, 11, 4),
+          isLate: false,
+          version: 1,
+          images: imageMetasOf(41),
+          answers: [],
+          feedback: null,
+        },
       },
       {
         id: 12, name: "李四", className: null, status: "submitted",
-        submission: { id: 42, submittedAt: Date.UTC(2026, 8, 11, 4), isLate: false, version: 1, images: [], answers: [], feedback: null },
+        submission: {
+          id: 42,
+          submittedAt: Date.UTC(2026, 8, 11, 4),
+          isLate: false,
+          version: 1,
+          images: imageMetasOf(42),
+          answers: [],
+          feedback: null,
+        },
       },
     ];
     const imagesOf = (submissionId) => ({
@@ -1099,18 +1118,55 @@ describe("admin submission status and review pages", () => {
     });
     page.onLoad({ id: "21" });
     await page.load();
-    expect(api.downloadImage).not.toHaveBeenCalled();
-    await page.toggleExpand({ currentTarget: { dataset: { id: 11 } } });
+    await page.previewLoadPromise;
 
     expect(peak).toBeGreaterThan(0);
-    expect(peak).toBeLessThanOrEqual(3);
+    expect(peak).toBeLessThanOrEqual(8);
     expect(page.data.students[0].thumbnails).toHaveLength(6);
-    expect(page.data.students[1].thumbnails).toHaveLength(0);
+    expect(page.data.students[1].thumbnails).toHaveLength(6);
     // 完成顺序可能乱序，但展示必须按 position 还原。
     expect(page.data.students[0].thumbnails[0]).toBe("wxfile://apisubmissionimages410thumbnail.jpg");
     expect(page.data.students[0].thumbnails[5]).toBe("wxfile://apisubmissionimages415thumbnail.jpg");
-    await page.toggleExpand({ currentTarget: { dataset: { id: 12 } } });
-    expect(page.data.students[1].thumbnails).toHaveLength(6);
+  });
+
+  it("skips preview requests for submissions without images", async () => {
+    const payload = statusPayload();
+    payload.students = [
+      {
+        id: 11, name: "张三", className: null, status: "submitted",
+        submission: {
+          id: 41,
+          submittedAt: Date.UTC(2026, 8, 11, 4),
+          isLate: false,
+          version: 1,
+          images: [],
+          answers: [],
+          feedback: null,
+        },
+      },
+    ];
+    const api = {
+      request: vi.fn(async ({ path }) => {
+        if (path === "/api/admin/assignments/21/status") return payload;
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+      downloadImage: vi.fn(),
+    };
+    const page = registerPage("admin/status/status.js", {
+      globalData: { api, session: adminSession() },
+    });
+    page.onLoad({ id: "21" });
+    await page.load();
+    await page.previewLoadPromise;
+
+    expect(page.data.students[0]).toEqual(expect.objectContaining({
+      hasSubmission: true,
+      hasImages: false,
+      previewsLoaded: true,
+      thumbnails: [],
+    }));
+    expect(api.request).toHaveBeenCalledTimes(1);
+    expect(api.downloadImage).not.toHaveBeenCalled();
   });
 
   it("reloads the review after an optimistic versioning conflict", async () => {

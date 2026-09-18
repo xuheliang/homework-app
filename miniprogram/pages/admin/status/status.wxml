@@ -51,7 +51,9 @@
       <text wx:if="{{item.hasSubmission}}" class="chevron {{item.expanded ? 'up' : ''}}">⌄</text>
     </view>
     <view class="submission-preview" wx:if="{{item.hasSubmission && item.expanded}}">
-      <view class="preview-loading muted" wx:if="{{item.previewsLoading}}">正在加载作业图片</view>
+      <view class="preview-loading muted" wx:if="{{item.hasImages && !item.previewsLoaded}}">
+        {{item.previewsLoading ? '正在加载作业图片' : '等待加载作业图片'}}
+      </view>
       <view class="preview-grid" wx:if="{{item.thumbnails.length}}">
         <image
           class="preview-image"
