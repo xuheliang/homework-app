@@ -100,12 +100,11 @@ function requestBinary(wx, options) {
 
 async function uploadDraftImage({ wx, baseUrl, session, draftId, item }) {
   const originalPath = await compressImage(wx, item.tempFilePath, 82);
-  const thumbnailPath = await compressImage(wx, item.tempFilePath, 28);
+  const thumbnailPath = await compressImage(wx, item.tempFilePath, 18);
   const [original, thumbnail] = await Promise.all([
     readFile(wx, originalPath),
     readFile(wx, thumbnailPath),
   ]);
-  if (thumbnail.byteLength > 200 * 1024) throw new Error("缩略图过大，请换一张图片");
   const multipart = buildMultipart({
     fields: { uploadKey: item.uploadKey, position: String(item.position) },
     files: [

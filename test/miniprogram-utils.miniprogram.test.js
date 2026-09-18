@@ -9,7 +9,12 @@ import {
   validatePasswordChange,
   validateSecurityAnswer,
 } from "../miniprogram/utils/forms.js";
-import { addImages, buildMultipart, mapWithConcurrency, MAX_IMAGES } from "../miniprogram/utils/images.js";
+import {
+  addImages,
+  buildMultipart,
+  mapWithConcurrency,
+  MAX_IMAGES,
+} from "../miniprogram/utils/images.js";
 import {
   buildCreateAssignmentPayload,
   buildEditAssignmentPayload,

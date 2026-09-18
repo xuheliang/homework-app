@@ -1048,11 +1048,9 @@ async function saveFeedback(
 }
 
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_IMAGE_COUNT = 12;
-const MAX_REQUEST_IMAGE_BYTES = 24 * 1024 * 1024;
-const MAX_THUMBNAIL_BYTES = 200 * 1024;
 const ATTACHMENT_TYPES = new Set([...IMAGE_TYPES, "application/pdf"]);
+const MAX_ATTACHMENT_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_PDF_BYTES = 10 * 1024 * 1024;
 
 function imageExtension(contentType: string): string {
@@ -1131,15 +1129,10 @@ async function submitImage(
   for (const image of images) {
     if (!IMAGE_TYPES.has(image.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP 或 GIF 图片");
     if (image.size === 0) throw new ApiError(400, "图片不能为空");
-    if (image.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
-  }
-  if (images.reduce((total, image) => total + image.size, 0) > MAX_REQUEST_IMAGE_BYTES) {
-    throw new ApiError(413, "图片总大小不能超过 24 MiB");
   }
   for (const thumbnail of thumbnails) {
     if (thumbnail.type !== "image/jpeg") throw new ApiError(415, "缩略图必须为 JPEG 格式");
     if (thumbnail.size === 0) throw new ApiError(400, "缩略图不能为空");
-    if (thumbnail.size > MAX_THUMBNAIL_BYTES) throw new ApiError(413, "缩略图不能超过 200 KiB");
   }
   const newImages = await Promise.all(images.map(async (image, index) => {
     const objectId = crypto.randomUUID();
@@ -1361,10 +1354,8 @@ async function uploadSubmissionDraftImage(
   }
   if (!IMAGE_TYPES.has(image.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP 或 GIF 图片");
   if (image.size === 0) throw new ApiError(400, "图片不能为空");
-  if (image.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
   if (thumbnail.type !== "image/jpeg") throw new ApiError(415, "缩略图必须为 JPEG 格式");
   if (thumbnail.size === 0) throw new ApiError(400, "缩略图不能为空");
-  if (thumbnail.size > MAX_THUMBNAIL_BYTES) throw new ApiError(413, "缩略图不能超过 200 KiB");
   if (draft.images.length >= MAX_IMAGE_COUNT) throw new ApiError(400, `最多上传 ${MAX_IMAGE_COUNT} 张作业图片`);
 
   const objectId = crypto.randomUUID();
@@ -1647,7 +1638,7 @@ async function uploadAttachment(request: Request, env: HomeworkEnvironment): Pro
   if (file.type === "application/pdf" && file.size > MAX_ATTACHMENT_PDF_BYTES) {
     throw new ApiError(413, "PDF 不能超过 10 MiB");
   }
-  if (file.type !== "application/pdf" && file.size > MAX_IMAGE_BYTES) {
+  if (file.type !== "application/pdf" && file.size > MAX_ATTACHMENT_IMAGE_BYTES) {
     throw new ApiError(413, "图片不能超过 8 MiB");
   }
   const fileName = sanitizeAttachmentFileName(file.name);
@@ -1786,7 +1777,7 @@ async function uploadBrandImage(request: Request, env: HomeworkEnvironment): Pro
   const file = fileFields[0];
   if (!IMAGE_TYPES.has(file.type)) throw new ApiError(415, "仅支持 JPG、PNG、WebP、GIF 图片");
   if (file.size === 0) throw new ApiError(400, "图片不能为空");
-  if (file.size > MAX_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
+  if (file.size > MAX_ATTACHMENT_IMAGE_BYTES) throw new ApiError(413, "图片不能超过 8 MiB");
   const objectKey = `brand/${crypto.randomUUID()}.${imageExtension(file.type)}`;
   try {
     const buffer = await file.arrayBuffer();
