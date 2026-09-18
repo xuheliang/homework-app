@@ -212,14 +212,31 @@ Page({
   },
   async ensureDraft() {
     if (this.data.draftId) return this.data.draftId;
-    const result = await getApp().globalData.api.request({
+    const { api } = getApp().globalData;
+    const result = await api.request({
       path: "/api/submission-drafts",
       method: "POST",
       data: { assignmentId: this.data.assignmentId },
       header: { "content-type": "application/json" },
     });
-    this.setData({ draftId: result.draft.id });
-    return result.draft.id;
+    const existingDraft = result.draft;
+    // 旧草稿在小程序重进页面后不会还原到图片列表；继续复用会和新图片的位置冲突。
+    if ((existingDraft.images || []).length > 0) {
+      await api.request({
+        path: `/api/submission-drafts/${existingDraft.id}`,
+        method: "DELETE",
+      });
+      const fresh = await api.request({
+        path: "/api/submission-drafts",
+        method: "POST",
+        data: { assignmentId: this.data.assignmentId },
+        header: { "content-type": "application/json" },
+      });
+      this.setData({ draftId: fresh.draft.id });
+      return fresh.draft.id;
+    }
+    this.setData({ draftId: existingDraft.id });
+    return existingDraft.id;
   },
   setImage(index, values) {
     const images = this.data.images.map((item, itemIndex) => itemIndex === index ? { ...item, ...values } : item);

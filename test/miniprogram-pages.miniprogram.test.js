@@ -161,6 +161,32 @@ describe("student mini program page controllers", () => {
     expect(page.canSubmit()).toBe(false);
   });
 
+  it("replaces an unrendered draft with images before starting a new upload", async () => {
+    const api = {
+      request: vi.fn()
+        .mockResolvedValueOnce({ draft: { id: "old_draft", images: [{ id: 1 }] } })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ draft: { id: "fresh_draft", images: [] } }),
+    };
+    const page = registerPage("assignment-detail/assignment-detail.js", {
+      globalData: { api, session: {} },
+    });
+    page.setData({ assignmentId: 7 });
+
+    await expect(page.ensureDraft()).resolves.toBe("fresh_draft");
+
+    expect(api.request).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      path: "/api/submission-drafts", method: "POST", data: { assignmentId: 7 },
+    }));
+    expect(api.request).toHaveBeenNthCalledWith(2, {
+      path: "/api/submission-drafts/old_draft", method: "DELETE",
+    });
+    expect(api.request).toHaveBeenNthCalledWith(3, expect.objectContaining({
+      path: "/api/submission-drafts", method: "POST", data: { assignmentId: 7 },
+    }));
+    expect(page.data.draftId).toBe("fresh_draft");
+  });
+
   it("keeps the server upload error on the failed image for the retry UI", async () => {
     const api = { request: vi.fn().mockResolvedValue({ draft: { id: "draft_123" } }) };
     const readFile = vi.fn(({ success }) => success({ data: new Uint8Array([1, 2, 3]).buffer }));
