@@ -1,0 +1,30 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "e8a6540f90e0487d4ca267fed0a4d9250b9c4b2d",
+  "prompts": {},
+  "trace_turns": {
+    "t_0dfdc3dfe18ab2": 2,
+    "t_146112931ed573": 1,
+    "t_33eb0ced1844d7": 2,
+    "t_3b39abd5b57954": 1,
+    "t_466af3861196e4": 2,
+    "t_47b0ef5da823be": 2,
+    "t_4dc8137bd03c9b": 7,
+    "t_5117e9a7dc9d83": 2,
+    "t_678f076a98b9c3": 2,
+    "t_72ba66dbce7601": 7,
+    "t_7d1900faefa731": 2,
+    "t_8323da2c14f423": 2,
+    "t_8875e4d02729ae": 2,
+    "t_9ed9e758041851": 2,
+    "t_aa36b5d98462c3": 2,
+    "t_b55c5d4abb4d5c": 4,
+    "t_c09da600478d60": 2,
+    "t_c639ba3ac0579c": 2,
+    "t_db422729c2c672": 2,
+    "t_e06501038c1dd0": 1,
+    "t_e6884ce766c7db": 7
+  }
+}
