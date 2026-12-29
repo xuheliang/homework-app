@@ -1,0 +1,22 @@
+.npmrc
+  s_33242682704be7::t_cabefe8a0aba61 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "cdd155600aae425e3265a8390ea1ce3a6105e744",
+  "prompts": {},
+  "sessions": {
+    "s_33242682704be7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2adc1-fffc-7d50-8877-0b1fa7e973d8",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Xuheliang <xuheliang.xhl@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_cabefe8a0aba61": 11
+  }
+}
